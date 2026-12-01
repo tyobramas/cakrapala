@@ -22,9 +22,10 @@ import {
   ChevronDown,
   Satellite as SatIcon,
 } from "lucide-react";
-import type { RealISSPayload } from "@/app/api/iss/route";
+import type { RealISSPayload } from "@/lib/satellites/issTypes";
 import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
+import { apiFetch } from "@/lib/mobile/apiClient";
 
 // CesiumJS 3D globe — dynamic import with SSR disabled
 const CesiumISSGlobe = dynamic(
@@ -98,11 +99,13 @@ export default function RealtimeSatelliteTracker() {
   // 2. Fetch live real-time satellite telemetry from Next.js proxy route
   useEffect(() => {
     let isMounted = true;
-    setIsLoading(true);
+    queueMicrotask(() => {
+      if (isMounted) setIsLoading(true);
+    });
 
     const fetchTelemetry = async () => {
       try {
-        const res = await fetch(`/api/iss?id=${selectedSatelliteId}`, { cache: "no-store" });
+        const res = await apiFetch(`/api/iss?id=${selectedSatelliteId}`, { cache: "no-store" });
         if (res.ok) {
           const data: RealISSPayload = await res.json();
           if (isMounted) {

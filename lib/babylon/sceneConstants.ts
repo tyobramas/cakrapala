@@ -3,6 +3,35 @@
  * All values are in dimensionless scene units unless noted.
  */
 
+import { isCapacitorNative } from "@/lib/mobile/runtime";
+
+const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
+
+// ── Responsive Body Scale ─────────────────────────────────────────────────────
+
+/** Visual scale multiplier for the Sun & all planets on compact mobile screens (+43% vs desktop; +10% above prior 1.3x). */
+export const MOBILE_BODY_SCALE_FACTOR = 1.43;
+
+/**
+ * Single source of truth for Solar System body scaling.
+ * Returns 1.3× on mobile builds / native Capacitor so the Sun, all 8 planets,
+ * moons, atmospheres, rings, labels, and camera clearances scale proportionally
+ * without affecting Desktop Web Cakrapala (1.0×).
+ */
+export function getSolarSystemBodyScale(): number {
+  return IS_MOBILE_BUILD || isCapacitorNative() ? MOBILE_BODY_SCALE_FACTOR : 1.0;
+}
+
+/** Scales any base astronomical visualRadius by the active body scale factor. */
+export function getScaledBodyRadius(baseVisualRadius: number): number {
+  return baseVisualRadius * getSolarSystemBodyScale();
+}
+
+/** Minimum overview camera radius scaled proportionally with the Sun's visual radius. */
+export function getCameraMinRadius(): number {
+  return CAMERA_MIN_RADIUS * getSolarSystemBodyScale();
+}
+
 // ── Camera ────────────────────────────────────────────────────────────────────
 
 /** Starting radial distance from heliocentric origin (frames inner + outer planets cleanly). */
@@ -42,7 +71,15 @@ export const STARFIELD_RADIUS = 1400;
 /** Number of segments used to approximate each smooth orbital path. */
 export const ORBIT_SEGMENTS = 192;
 /** Default subtle orbit line colour in RGBA. */
-export const ORBIT_COLOR = { r: 0.65, g: 0.78, b: 0.96, a: 0.2 };
+export const ORBIT_COLOR = { r: 0.68, g: 0.84, b: 1.0, a: 0.34 };
+/** Base 3D orbital tube radius ratio relative to mean orbital radius. */
+export const ORBIT_TUBE_BASE_RADIUS_RATIO = 0.00145;
+/** Minimum 3D orbital tube radius (keeps inner planetary tracks Mercury–Mars crisp). */
+export const ORBIT_TUBE_MIN_RADIUS = 0.058;
+/** Maximum 3D orbital tube radius (keeps outer planetary tracks refined when zoomed in). */
+export const ORBIT_TUBE_MAX_RADIUS = 0.24;
+/** +30% thicker orbital trajectory multiplier across WebGL / mobile DPR displays. */
+export const ORBIT_THICKNESS_MULTIPLIER = 1.3;
 
 // ── Labels ────────────────────────────────────────────────────────────────────
 

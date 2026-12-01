@@ -17,11 +17,11 @@ import {
 import {
   SCENE_CLEAR_COLOR_HEX,
   CAMERA_INITIAL_RADIUS,
-  CAMERA_MIN_RADIUS,
   CAMERA_MAX_RADIUS,
   CAMERA_INITIAL_ALPHA,
   CAMERA_INITIAL_BETA,
   AMBIENT_LIGHT_INTENSITY,
+  getCameraMinRadius,
 } from "./sceneConstants";
 
 function hexToColor4(hex: string): Color4 {
@@ -77,7 +77,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneRig {
     Vector3.Zero(),
     scene
   );
-  camera.lowerRadiusLimit = CAMERA_MIN_RADIUS;
+  camera.lowerRadiusLimit = getCameraMinRadius();
   camera.upperRadiusLimit = CAMERA_MAX_RADIUS;
   camera.lowerBetaLimit = 0.08;
   camera.upperBetaLimit = Math.PI - 0.08;

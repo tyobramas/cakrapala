@@ -19,6 +19,7 @@ import {
 import type { PlanetId } from "../astronomy/types";
 import { PLANET_DATA } from "../astronomy/planetData";
 import type { PlanetRigMap } from "./createPlanets";
+import { getScaledBodyRadius } from "./sceneConstants";
 
 export type LabelMap = Map<PlanetId, Mesh>;
 
@@ -72,7 +73,8 @@ export function createLabels(
     );
     dynamicTexture.update();
 
-    const planeWidth = Math.max(3.6, planet.visualRadius * 2.5);
+    const bodyRadius = getScaledBodyRadius(planet.visualRadius);
+    const planeWidth = Math.max(3.6, bodyRadius * 2.5);
     const planeHeight = planeWidth * (textureHeight / textureWidth);
 
     const plane = MeshBuilder.CreatePlane(
@@ -85,7 +87,7 @@ export function createLabels(
     plane.parent = rig.orbitNode;
     plane.position = new Vector3(
       0,
-      planet.visualRadius + planeHeight * 0.85 + 0.55,
+      bodyRadius + planeHeight * 0.85 + 0.55,
       0
     );
     plane.billboardMode = Mesh.BILLBOARDMODE_ALL;

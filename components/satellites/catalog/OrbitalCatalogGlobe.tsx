@@ -18,6 +18,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { SatelliteOmmRecord } from "@/lib/satellites/catalogTypes";
 import type { SelectedSatelliteAnalysisMessage } from "@/lib/satellites/catalogWorkerTypes";
 import { computeSubsolarPoint } from "@/lib/satellites/sgp4Precision";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 
 export type OrbitalRegimeFilter = "all" | "leo" | "meo" | "geo";
 
@@ -160,6 +161,10 @@ export default function OrbitalCatalogGlobe({
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
+    const isMobile = isCapacitorNative() || width < 1024;
+    const pixelRatio = isMobile
+      ? Math.min(window.devicePixelRatio || 1, 1.5)
+      : Math.min(window.devicePixelRatio || 1, 2);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#01030a");
@@ -174,7 +179,7 @@ export default function OrbitalCatalogGlobe({
       powerPreference: "high-performance",
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(pixelRatio);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     container.appendChild(renderer.domElement);
@@ -195,13 +200,15 @@ export default function OrbitalCatalogGlobe({
     controls.addEventListener("start", onControlStart);
 
     const texLoader = new THREE.TextureLoader();
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobile ? 4 : 8);
 
-    // ── A. Razor-Sharp Deep-Space Background (8K ESO Milky Way + 3,000 Pinpoint Stars) ──
-    const milkyTex = texLoader.load("/textures/milkyway_8k.webp");
+    // ── A. Deep-Space Background (2K mobile-fast Milky Way vs 8K desktop ESO panorama) ──
+    const milkyTex = texLoader.load(
+      isMobile ? "/textures/milkyway.jpg" : "/textures/milkyway_8k.webp",
+    );
     milkyTex.colorSpace = THREE.SRGBColorSpace;
     const skySphere = new THREE.Mesh(
-      new THREE.SphereGeometry(280, 48, 32),
+      new THREE.SphereGeometry(280, isMobile ? 28 : 48, isMobile ? 18 : 32),
       new THREE.MeshBasicMaterial({
         map: milkyTex,
         side: THREE.BackSide,
@@ -212,8 +219,8 @@ export default function OrbitalCatalogGlobe({
     );
     scene.add(skySphere);
 
-    // Procedural sharp multi-spectral background stars (zero blur/noise)
-    const starCount = 2600;
+    // Procedural sharp multi-spectral background stars (scaled for mobile GPU)
+    const starCount = isMobile ? 1000 : 2600;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
     const starSizes = new Float32Array(starCount);
@@ -248,7 +255,7 @@ export default function OrbitalCatalogGlobe({
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uPixelRatio: { value: pixelRatio },
       },
       vertexShader: `
         attribute vec3 aColor;
@@ -273,18 +280,30 @@ export default function OrbitalCatalogGlobe({
     });
     scene.add(new THREE.Points(starGeo, starMat));
 
-    // ── B. 8K Photorealistic Earth with True Real-Time VSOP87 Day/Night Terminator & City Lights ──
-    const dayTex = texLoader.load("/textures/planets/earth_day_8k.webp");
+    // ── B. Photorealistic Earth (2K mobile-lightweight ~28MB VRAM vs 8K desktop ~540MB VRAM) ──
+    const dayTex = texLoader.load(
+      isMobile ? "/textures/planets/earth.jpg" : "/textures/planets/earth_day_8k.webp",
+    );
     dayTex.colorSpace = THREE.SRGBColorSpace;
     dayTex.anisotropy = maxAniso;
 
-    const nightTex = texLoader.load("/textures/planets/earth_night_8k.webp");
+    const nightTex = texLoader.load(
+      isMobile ? "/textures/planets/earth_night.jpg" : "/textures/planets/earth_night_8k.webp",
+    );
     nightTex.colorSpace = THREE.SRGBColorSpace;
     nightTex.anisotropy = maxAniso;
 
-    const cloudsTex = texLoader.load("/textures/planets/earth_clouds_8k.webp");
-    cloudsTex.colorSpace = THREE.SRGBColorSpace;
-    cloudsTex.anisotropy = maxAniso;
+    let cloudsTex: THREE.Texture;
+    if (isMobile) {
+      // Zero-decode 1x1 black cloud placeholder on mobile: eliminates 134 MB 8K cloud VRAM stall
+      const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+      blank.needsUpdate = true;
+      cloudsTex = blank;
+    } else {
+      cloudsTex = texLoader.load("/textures/planets/earth_clouds_8k.webp");
+      cloudsTex.colorSpace = THREE.SRGBColorSpace;
+      cloudsTex.anisotropy = maxAniso;
+    }
 
     const waterMaskTex = texLoader.load("/textures/planets/earth_water_mask.png");
 
@@ -379,12 +398,15 @@ export default function OrbitalCatalogGlobe({
     });
     earthMatRef.current = earthMat;
 
-    const earthMesh = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 96, 96), earthMat);
+    const earthMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(GLOBE_RADIUS, isMobile ? 56 : 96, isMobile ? 56 : 96),
+      earthMat,
+    );
     scene.add(earthMesh);
 
     // Subtle Outer Atmospheric Halo Rim
     const atmoMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS * 1.028, 64, 64),
+      new THREE.SphereGeometry(GLOBE_RADIUS * 1.028, isMobile ? 40 : 64, isMobile ? 40 : 64),
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         transparent: true,
@@ -419,7 +441,7 @@ export default function OrbitalCatalogGlobe({
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uPixelRatio: { value: pixelRatio },
       },
       vertexShader: `
         attribute vec3 aColor;

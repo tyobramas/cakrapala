@@ -226,8 +226,7 @@ export default function CommandCenterGlobe({
           col = pow(max(col, 0.0), vec3(1.12)) * (0.45 + 0.78 * lift) * uIntensity;
 
           // Subtle natural color separation (warm galactic bulge vs cool star clouds)
-          float outLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-          col = max(mix(vec3(outLuma), col, 1.14), 0.0);
+          col = mix(vec3(luma), col, 1.12);
 
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
@@ -915,9 +914,8 @@ export default function CommandCenterGlobe({
 
       {/* Subtle loading veil — fades away smoothly once WebGL is ready */}
       <div
-        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#01030a] transition-opacity duration-1000 ${
-          ready ? "opacity-0" : "opacity-100"
-        }`}
+        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#01030a] transition-opacity duration-1000 ${ready ? "opacity-0" : "opacity-100"
+          }`}
       >
         <span className="font-mono text-[10px] tracking-[0.35em] text-slate-400/70 uppercase">
           Calibrating Orbital Viewport

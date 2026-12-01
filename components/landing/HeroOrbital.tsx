@@ -12,8 +12,9 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import dynamic from "next/dynamic";
-import { ArrowRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
 
 const CommandCenterGlobe = dynamic(() => import("./CommandCenterGlobe"), {
@@ -92,8 +93,8 @@ export default function HeroOrbital() {
         }}
       />
 
-      {/* ── Editorial Centerpiece Typography & Single Luxury CTA ────── */}
-      <div className="pointer-events-none absolute inset-x-0 top-[15.5vh] z-20 flex flex-col items-center px-6 text-center sm:top-[17vh] lg:top-[18vh]">
+      {/* ── Editorial Centerpiece Typography & Bumantara Mobile Launch Showcase ────── */}
+      <div className="pointer-events-none absolute inset-x-0 top-[10.5vh] z-20 flex flex-col items-center px-6 text-center sm:top-[12vh] lg:top-[12.5vh]">
         <div className="relative flex w-full max-w-4xl flex-col items-center">
           {/* Seamless feathered liquid-glass veil: softens bright Milky Way stars strictly behind text with zero boxy border */}
           <div
@@ -101,44 +102,116 @@ export default function HeroOrbital() {
             className="pointer-events-none absolute -inset-x-10 -inset-y-8 -z-10 backdrop-blur-[5px]"
             style={{
               background:
-                "radial-gradient(ellipse 56% 58% at 50% 48%, rgba(2,5,14,0.52) 0%, rgba(2,5,14,0.24) 48%, rgba(2,5,14,0) 78%)",
+                "radial-gradient(ellipse 58% 62% at 50% 48%, rgba(2,5,14,0.58) 0%, rgba(2,5,14,0.28) 50%, rgba(2,5,14,0) 80%)",
               WebkitMaskImage:
-                "radial-gradient(ellipse 58% 60% at 50% 48%, rgba(0,0,0,1) 18%, rgba(0,0,0,0.55) 50%, transparent 78%)",
+                "radial-gradient(ellipse 60% 64% at 50% 48%, rgba(0,0,0,1) 20%, rgba(0,0,0,0.58) 52%, transparent 80%)",
               maskImage:
-                "radial-gradient(ellipse 58% 60% at 50% 48%, rgba(0,0,0,1) 18%, rgba(0,0,0,0.55) 50%, transparent 78%)",
+                "radial-gradient(ellipse 60% 64% at 50% 48%, rgba(0,0,0,1) 20%, rgba(0,0,0,0.58) 52%, transparent 80%)",
             }}
           />
 
-          {/* Sheer Micro Glass Eyebrow Pill */}
-          <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.14] bg-[#020614]/28 px-4 py-1 backdrop-blur-[6px] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
-            <span className="h-1 w-1 rounded-full bg-sky-300/90 shadow-[0_0_6px_rgba(125,211,252,0.9)]" />
-            <p className="font-mono text-[10px] font-medium tracking-[0.32em] text-sky-100/90 uppercase">
+          {/* Prominent Bumantara Emblem Medallion */}
+          <div className="relative flex items-center justify-center">
+            <div className="h-12 w-12 overflow-hidden rounded-full border border-[#e8c682]/55 bg-[#02040a] shadow-[0_0_28px_rgba(232,198,130,0.34),0_8px_24px_rgba(0,0,0,0.65)] sm:h-14 sm:w-14">
+              <Image
+                src="/bumantara-icon.jpg"
+                alt="Bumantara Logo"
+                width={64}
+                height={64}
+                className="h-full w-full object-cover"
+                priority
+              />
+            </div>
+          </div>
+
+          {/* Sheer Brand & Observatory Eyebrow Pill */}
+          <div className="mt-3 inline-flex items-center gap-2.5 rounded-full border border-[#e8c682]/28 bg-[#020614]/45 px-4 py-1 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.14)]">
+            <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-medium tracking-[0.28em] text-[#f4ddb0] uppercase">
+              BUMANTARA
+            </span>
+            <span className="h-2.5 w-px bg-white/15" />
+            <p className="font-mono text-[9.5px] font-medium tracking-[0.22em] text-sky-100/85 uppercase">
               Deep Space Observatory
             </p>
           </div>
 
-          {/* Primary Display Headline — crisp legibility, never overflows */}
-          <h1 className="mt-5 font-[family-name:var(--font-orbitron)] text-2xl font-medium tracking-[0.2em] text-white [text-shadow:0_2px_18px_rgba(0,0,0,0.95),0_4px_42px_rgba(1,4,14,0.92)] sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
+          {/* Primary Display Headline — Fauna geometric display */}
+          <h1 className="mt-4 font-[family-name:var(--font-orbitron)] text-2xl font-normal tracking-[0.18em] text-white [text-shadow:0_2px_18px_rgba(0,0,0,0.95),0_4px_42px_rgba(1,4,14,0.92)] sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
             THE UNIVERSE IN REAL TIME
           </h1>
 
           {/* Clean Concise Subtitle */}
-          <p className="mt-3.5 max-w-xl text-xs font-normal leading-relaxed tracking-[0.04em] text-slate-100/90 [text-shadow:0_1px_14px_rgba(0,0,0,0.98),0_2px_28px_rgba(1,4,14,0.95)] sm:text-[14px]">
-            Orbital mechanics, planetary defense, and live astrometry — computed
-            from first principles.
+          <p className="mt-3 max-w-xl text-xs font-normal leading-relaxed tracking-[0.04em] text-slate-100/90 [text-shadow:0_1px_14px_rgba(0,0,0,0.98),0_2px_28px_rgba(1,4,14,0.95)] sm:text-[14px]">
+            Orbital mechanics, live sky astrometry, and planetary defense —
+            crafted for web &amp; pocket observatory.
           </p>
 
-          {/* Singular Luxury Translucent Primary CTA */}
-          <div className="pointer-events-auto mt-7 sm:mt-8">
-            <Link
-              href="/solar-system"
-              className="group relative inline-flex items-center gap-3 overflow-hidden rounded-full border border-white/25 bg-white/[0.10] px-7 py-3 text-[11px] font-medium tracking-[0.18em] text-white uppercase backdrop-blur-xl shadow-[0_10px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:border-white/45 hover:bg-white/[0.17] hover:shadow-[0_12px_42px_rgba(148,197,255,0.22),inset_0_1px_0_rgba(255,255,255,0.42)] active:scale-[0.98]"
-            >
-              <span className="[text-shadow:0_1px_8px_rgba(0,0,0,0.6)]">
-                Explore Observatory
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-sky-200 transition-transform duration-300 group-hover:translate-x-1" />
-            </Link>
+          {/* Bumantara Mobile Coming Soon on Google Play & App Store */}
+          <div className="pointer-events-auto mt-6 flex flex-col items-center gap-3 sm:mt-7">
+            <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+              {/* Google Play Coming Soon Pill */}
+              <div
+                aria-label="Bumantara soon on Google Play"
+                className="group relative inline-flex items-center gap-3 rounded-2xl border border-white/22 bg-[#050b18]/65 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/75"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  className="h-5 w-5 shrink-0 fill-current text-white/90"
+                >
+                  <path d="M3.609 1.814L13.792 12 3.61 22.186a1.75 1.75 0 0 1-.61-1.33V3.144c0-.518.227-.993.609-1.33zm10.89 10.893l2.302 2.302-10.937 6.333 8.635-8.635zm3.199-3.198l2.807 1.626a1 1 0 0 1 0 1.73l-2.808 1.626L15.206 12l2.492-2.491zM5.864 2.658L16.8 8.99l-2.302 2.302-8.634-8.634z" />
+                </svg>
+                <div className="leading-tight">
+                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
+                    Soon On
+                  </span>
+                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                    Google Play
+                  </span>
+                </div>
+              </div>
+
+              {/* App Store Coming Soon Pill */}
+              <div
+                aria-label="Bumantara soon on App Store"
+                className="group relative inline-flex items-center gap-3 rounded-2xl border border-white/22 bg-[#050b18]/65 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/75"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  className="h-5 w-5 shrink-0 fill-current text-white/90"
+                >
+                  <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.32c.68-.82 1.14-1.97 1.01-3.12-.98.04-2.16.65-2.86 1.47-.62.72-1.17 1.89-1.02 3.01 1.09.08 2.2-.55 2.87-1.36" />
+                </svg>
+                <div className="leading-tight">
+                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
+                    Soon On
+                  </span>
+                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                    App Store
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Direct Live Web Observatory Quick-Links */}
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px] font-medium tracking-[0.14em] text-slate-200/85 uppercase">
+              <Link
+                href="/sky"
+                className="inline-flex items-center gap-1 transition-colors hover:text-sky-200"
+              >
+                <span>Web Sky Map</span>
+                <ArrowUpRight className="h-3.5 w-3.5 text-sky-300/90" />
+              </Link>
+              <span className="text-white/25">·</span>
+              <Link
+                href="/solar-system"
+                className="inline-flex items-center gap-1 transition-colors hover:text-sky-200"
+              >
+                <span>Solar System 3D</span>
+                <ArrowUpRight className="h-3.5 w-3.5 text-sky-300/90" />
+              </Link>
+            </div>
           </div>
         </div>
       </div>

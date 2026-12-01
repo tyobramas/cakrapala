@@ -11,6 +11,7 @@
 import { useState, useEffect, useCallback } from "react";
 import dynamic from "next/dynamic";
 import { PRESET_CITIES, type ObserverLocation } from "@/lib/astronomy/topocentricSky";
+import { getCurrentPositionCrossPlatform } from "@/lib/mobile/nativeBridge";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 
 const STORAGE_KEY = "cakrapala_sky_location_v3";
@@ -64,20 +65,15 @@ export default function SkyObservatoryContainer() {
         // Ignore storage errors
       }
 
-      // 2. Try automatic live browser geolocation; fall back cleanly to New York on error/denial
-      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-        return;
-      }
-
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
+      // 2. Try automatic live GPS (Capacitor native Geolocation or browser Geolocation); fall back to New York
+      void getCurrentPositionCrossPlatform({ timeoutMs: 8000, maximumAgeMs: 120000 })
+        .then(async (coords) => {
           if (!active) return;
-          const lat = Math.round(pos.coords.latitude * 10000) / 10000;
-          const lon = Math.round(pos.coords.longitude * 10000) / 10000;
-          const elev =
-            typeof pos.coords.altitude === "number" && Number.isFinite(pos.coords.altitude)
-              ? Math.round(pos.coords.altitude)
-              : 10;
+          const lat = Math.round(coords.latitude * 10000) / 10000;
+          const lon = Math.round(coords.longitude * 10000) / 10000;
+          const hasGpsAlt =
+            typeof coords.altitude === "number" && Number.isFinite(coords.altitude);
+          const elev = hasGpsAlt ? Math.round(coords.altitude as number) : 10;
           const browserTz =
             Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
           const offsetHours = -new Date().getTimezoneOffset() / 60;
@@ -90,11 +86,12 @@ export default function SkyObservatoryContainer() {
             timezoneOffsetHours: offsetHours,
             timeZone: browserTz,
             elevationMeters: elev,
+            elevationSource: hasGpsAlt ? "gps" : "preset",
           };
 
           if (active) setLocation(baseLoc);
 
-          // Best-effort reverse geocode to show human-readable city name
+          // Best-effort reverse geocode to show human-readable city name (safe when offline)
           try {
             const res = await fetch(
               `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`,
@@ -117,18 +114,12 @@ export default function SkyObservatoryContainer() {
               });
             }
           } catch {
-            // Keep "My Location" with exact GPS coordinates & real timezone
+            // Keep "My Location" with exact GPS coordinates, altitude & real timezone
           }
-        },
-        () => {
+        })
+        .catch(() => {
           // Permission denied / timeout / unavailable -> keep New York default cleanly
-        },
-        {
-          enableHighAccuracy: false,
-          timeout: 6000,
-          maximumAge: 300000,
-        },
-      );
+        });
     };
 
     queueMicrotask(resolveInitialLocation);

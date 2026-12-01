@@ -15,7 +15,21 @@
 
 # next.js
 /.next/
+/.next-mobile/
+/.mobile-staging-api/
 /out/
+
+# capacitor native build artifacts & signing secrets
+/ios/App/Pods/
+/ios/App/App/public/
+/android/.gradle/
+/android/app/build/
+/android/app/src/main/assets/public/
+/android/build/
+/android/local.properties
+/android/keystore.properties
+*.jks
+*.keystore
 
 # production
 /build

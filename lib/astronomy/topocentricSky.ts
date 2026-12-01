@@ -14,6 +14,10 @@
 import starCatalogData from "@/public/data/stars-bsc5.json";
 import constellationCatalogData from "@/public/data/constellations.json";
 import * as Astronomy from "astronomy-engine";
+import {
+  clampElevationMeters,
+  computeApparentHorizonDipDeg,
+} from "./observerElevation";
 
 export interface ObserverLocation {
   name: string;
@@ -25,6 +29,8 @@ export interface ObserverLocation {
   timeZone?: string;
   /** Observer altitude above sea level in meters */
   elevationMeters?: number;
+  /** Provenance of the elevation value (optional, backwards-compatible) */
+  elevationSource?: "gps" | "manual" | "preset" | "geocode";
 }
 
 export interface SolarState {
@@ -377,9 +383,14 @@ export function getGMST(date: Date): number {
   return Astronomy.SiderealTime(time) * 15;
 }
 
-export function computeSunPosition(date: Date, latDeg: number, lngDeg: number): SolarState {
+export function computeSunPosition(
+  date: Date,
+  latDeg: number,
+  lngDeg: number,
+  elevationMeters: number = 0,
+): SolarState {
   const time = Astronomy.MakeTime(date);
-  const obs = new Astronomy.Observer(latDeg, lngDeg, 0);
+  const obs = new Astronomy.Observer(latDeg, lngDeg, clampElevationMeters(elevationMeters));
 
   // Precise Sun equatorial coordinates via VSOP87
   const sunEq = Astronomy.Equator(Astronomy.Body.Sun, time, obs, true, true);
@@ -1112,7 +1123,7 @@ export interface RiseTransitSetResult {
  */
 export function computeRiseTransitSet(
   target: {
-    type: "sun" | "moon" | "planet" | "star" | "constellation" | "nebula" | "satellite";
+    type: "sun" | "moon" | "planet" | "comet" | "star" | "constellation" | "nebula" | "satellite";
     id: string;
     raDeg?: number;
     decDeg?: number;
@@ -1126,14 +1137,17 @@ export function computeRiseTransitSet(
     d ? formatObserverClock(d, location, false).time : "--:--";
 
   try {
+    const elev = clampElevationMeters(location.elevationMeters ?? 0);
+    const metersAboveGround = Math.max(0, elev);
+    const apparentDipDeg = computeApparentHorizonDipDeg(elev);
     const obs = new Astronomy.Observer(
       location.latitude,
       location.longitude,
-      location.elevationMeters ?? 0,
+      elev,
     );
     const time = Astronomy.MakeTime(date);
 
-    // 1. Solar System Bodies (exact VSOP87 / ELP + refraction via astronomy-engine)
+    // 1. Solar System Bodies (exact VSOP87 / ELP + refraction + elevation horizon dip via astronomy-engine)
     const bodyMap: Record<string, Astronomy.Body> = {
       sun: Astronomy.Body.Sun,
       moon: Astronomy.Body.Moon,
@@ -1155,8 +1169,8 @@ export function computeRiseTransitSet(
             : undefined;
 
     if (astroBody) {
-      const rise = Astronomy.SearchRiseSet(astroBody, obs, +1, time, 1);
-      const set = Astronomy.SearchRiseSet(astroBody, obs, -1, time, 1);
+      const rise = Astronomy.SearchRiseSet(astroBody, obs, +1, time, 1, metersAboveGround);
+      const set = Astronomy.SearchRiseSet(astroBody, obs, -1, time, 1, metersAboveGround);
       const transit = Astronomy.SearchHourAngle(astroBody, obs, 0, time, +1);
       const hoursUntilRise = rise
         ? Math.max(0.05, (rise.date.getTime() - date.getTime()) / 3600000)
@@ -1167,7 +1181,7 @@ export function computeRiseTransitSet(
         setTime: fmt(set?.date ?? null),
         maxAltitudeDeg: transit ? transit.hor.altitude : null,
         hoursUntilRise,
-        status: !rise && !set ? (target.altitudeDeg >= 0 ? "circumpolar" : "never_rises") : "normal",
+        status: !rise && !set ? (target.altitudeDeg >= -apparentDipDeg ? "circumpolar" : "never_rises") : "normal",
       };
     }
 
@@ -1214,8 +1228,8 @@ export function computeRiseTransitSet(
     const hoursToTransit = ((360 - currentH) % 360) / SIDEREAL_DEG_PER_HR;
     const transitDate = new Date(date.getTime() + hoursToTransit * 3600000);
 
-    // Standard astronomical horizon refraction h0 = -0.5667° (-34 arcmin)
-    const h0Rad = -0.5667 * DEG2RAD;
+    // Standard astronomical horizon refraction h0 = -0.5667° (-34 arcmin) plus elevation horizon dip
+    const h0Rad = (-0.5667 - apparentDipDeg) * DEG2RAD;
     const cosH0 =
       (Math.sin(h0Rad) - Math.sin(latRad) * Math.sin(decRad)) /
       (Math.cos(latRad) * Math.cos(decRad) || 1e-9);

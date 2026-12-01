@@ -1,20 +1,34 @@
 import type { Metadata } from "next";
 import NavbarArc from "@/components/landing/NavbarArc";
 import HeroOrbital from "@/components/landing/HeroOrbital";
+import HomeExperienceRouter from "@/components/landing/HomeExperienceRouter";
+import MobileHomeDashboard from "@/components/mobile/MobileHomeDashboard";
 
 export const metadata: Metadata = {
-  title: "Cakrapala — Deep Space Observatory & AI Astrophysics Co-Pilot",
+  title:
+    process.env.BUILD_TARGET === "mobile"
+      ? "Bumantara — Deep Space Observatory"
+      : "Cakrapala — Deep Space Observatory & AI Astrophysics Co-Pilot",
   description:
     "Interactive deep space planetary observatory with photorealistic 3D Earth horizon, real-time satellite tracking, Keplerian orrery, and AI astrophysics companion.",
 };
 
 export default function LandingPage() {
-  return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#01030a] text-slate-100 selection:bg-sky-400/25 selection:text-white">
+  // Packaged Capacitor mobile build (BUILD_TARGET=mobile):
+  // Export the bespoke Bumantara MobileHomeDashboard directly into out/index.html
+  // so Web Cakrapala HTML/WebGL NEVER exists or flashes on APK/iOS cold launch.
+  if (process.env.BUILD_TARGET === "mobile") {
+    return <MobileHomeDashboard />;
+  }
+
+  const webView = (
+    <main className="web-only-landing relative h-screen w-screen overflow-hidden bg-[#01030a] text-slate-100 selection:bg-sky-400/25 selection:text-white">
       <NavbarArc />
 
       {/* Full-viewport photorealistic LEO cupola hero */}
       <HeroOrbital />
     </main>
   );
+
+  return <HomeExperienceRouter webView={webView} />;
 }

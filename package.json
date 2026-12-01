@@ -11,6 +11,13 @@
     "generate-data": "npm run generate-star-catalog && npm run generate-constellation-lines && npm run generate-anchors",
     "prebuild": "npm run copy-cesium-assets",
     "build": "next build --webpack",
+    "build:mobile": "node scripts/build-mobile.mjs",
+    "cap:sync": "npm run build:mobile && npx cap sync",
+    "cap:ios": "npx cap open ios",
+    "cap:android": "npx cap open android",
+    "build:apk": "node scripts/build-android.mjs apk",
+    "build:apk:release": "node scripts/build-android.mjs apk-release",
+    "build:aab": "node scripts/build-android.mjs aab",
     "start": "next start",
     "test": "vitest run",
     "lint": "eslint"
@@ -18,6 +25,13 @@
   "dependencies": {
     "@babylonjs/core": "^9.22.1",
     "@babylonjs/gui": "^9.22.1",
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/ios": "^8.6.3",
+    "@capacitor/splash-screen": "^8.0.2",
     "@types/three": "^0.185.4",
     "astronomy-engine": "^2.1.19",
     "cesium": "^1.144.0",
@@ -30,6 +44,7 @@
     "three": "^0.185.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
     "@tailwindcss/postcss": "^4",
     "@types/copy-webpack-plugin": "^8.0.1",
     "@types/node": "^20",

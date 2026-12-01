@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
+import { apiFetch } from "@/lib/mobile/apiClient";
 import {
   Send,
   X,
@@ -275,7 +276,7 @@ export default function AstronomyTerminal({
           content: m.content,
         }));
 
-        const res = await fetch("/api/ai/chat", {
+        const res = await apiFetch("/api/ai/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ messages: payloadMessages }),

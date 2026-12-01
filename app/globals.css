@@ -3,18 +3,20 @@
 :root {
   --background: #020617;
   --foreground: #e2e8f0;
+  --font-orbitron: var(--font-fauna), system-ui, -apple-system, sans-serif;
+  --font-geist-sans: var(--font-jura), system-ui, -apple-system, sans-serif;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-jura), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-geist-mono);
-  --font-orbitron: var(--font-orbitron);
+  --font-orbitron: var(--font-fauna), system-ui, -apple-system, sans-serif;
 }
 
 .font-orbitron {
-  font-family: var(--font-orbitron), system-ui, -apple-system, sans-serif;
+  font-family: var(--font-fauna), system-ui, -apple-system, sans-serif;
 }
 
 html {
@@ -26,7 +28,7 @@ body {
   min-height: 100%;
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-geist-sans, system-ui, -apple-system, sans-serif);
+  font-family: var(--font-jura), system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
 }
 
@@ -54,6 +56,64 @@ body {
 canvas {
   display: block;
   touch-action: none;
+}
+
+/* Mobile safe-area utilities (0px on desktop browsers; combines iOS env() + Android WindowInsetsCompat displayCutout) */
+:root {
+  --native-safe-top: 0px;
+  --native-safe-right: 0px;
+  --native-safe-bottom: 0px;
+  --native-safe-left: 0px;
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top), var(--native-safe-top));
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom), var(--native-safe-bottom));
+}
+
+.px-safe {
+  padding-left: max(0.75rem, env(safe-area-inset-left), var(--native-safe-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right), var(--native-safe-right));
+}
+
+/* Native Capacitor mobile shell polish & Futuristic Fauna Display + Matched Jura Typography (never alters desktop web) */
+html.native-mobile {
+  --font-orbitron: var(--font-fauna), system-ui, -apple-system, sans-serif;
+  --font-geist-sans: var(--font-jura), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-jura), system-ui, -apple-system, sans-serif;
+}
+
+html.native-mobile,
+html.native-mobile body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: var(--font-jura), system-ui, -apple-system, sans-serif;
+}
+
+html.native-mobile input,
+html.native-mobile textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Hide SSR web landing markup before React hydration inside native Capacitor shells (zero flash!) */
+html.native-mobile .web-only-landing {
+  display: none !important;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* HUD & Sci-Fi Background patterns */
@@ -239,6 +299,85 @@ canvas {
 
 .animate-cakrapala-breathe {
   animation: cakrapala-breathe 3.2s ease-in-out infinite;
+}
+
+/* Bumantara Cinematic Milky Way Title Screen Animations */
+@keyframes bumantara-milkyway-drift {
+  0% {
+    transform: scale(1.04) translate3d(-1.2%, -0.6%, 0);
+  }
+  50% {
+    transform: scale(1.12) translate3d(1.4%, 0.9%, 0);
+  }
+  100% {
+    transform: scale(1.04) translate3d(-1.2%, -0.6%, 0);
+  }
+}
+
+@keyframes bumantara-twinkle {
+  0%, 100% {
+    opacity: 0.2;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.25);
+  }
+}
+
+@keyframes bumantara-prompt-pulse {
+  0%, 100% {
+    opacity: 0.65;
+    box-shadow: 0 0 18px rgba(232, 198, 130, 0.08);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 30px rgba(232, 198, 130, 0.24);
+  }
+}
+
+.animate-bumantara-milkyway {
+  animation: bumantara-milkyway-drift 38s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-bumantara-twinkle {
+  animation: bumantara-twinkle 4.5s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.animate-bumantara-prompt {
+  animation: bumantara-prompt-pulse 2.6s ease-in-out infinite;
+}
+
+@keyframes bumantara-reveal-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes bumantara-home-card-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-bumantara-reveal {
+  animation: bumantara-reveal-in 780ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-bumantara-card {
+  animation: bumantara-home-card-in 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Hide Next.js dev indicator floating badge in bottom-left corner */

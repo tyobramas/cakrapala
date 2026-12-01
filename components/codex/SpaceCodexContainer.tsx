@@ -11,9 +11,11 @@
  *   - Clickable cross-referenced hypertext graph, formula copy, and 1-click Cakrapala AI Terminal bridge
  */
 
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
+import MobileSpaceCodex from "./MobileSpaceCodex";
 import {
   ArrowLeft,
   Search,
@@ -43,6 +45,7 @@ import {
   type CodexEntry,
   type CodexCategory,
 } from "@/lib/astronomy/spaceCodexData";
+import { formatReadableFormula } from "@/lib/astronomy/codexFormatting";
 import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
 
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
@@ -58,43 +61,21 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 const BOOKMARKS_KEY = "cakrapala_codex_bookmarks_v1";
 
-/**
- * Converts clean LaTeX math strings into crisp readable Unicode aerospace notation
- * while preserving the raw LaTeX for 1-click copy.
- */
-function formatReadableFormula(latex: string): string {
-  return latex
-    .replace(/\\text\{([^}]*)\}/g, "$1")
-    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1) / ($2)")
-    .replace(/\\sqrt\{([^}]*)\}/g, "√($1)")
-    .replace(/\\left\(/g, "(")
-    .replace(/\\right\)/g, ")")
-    .replace(/\\times/g, "×")
-    .replace(/\\cdot/g, "·")
-    .replace(/\\approx/g, "≈")
-    .replace(/\\pm/g, "±")
-    .replace(/\\le/g, "≤")
-    .replace(/\\ge/g, "≥")
-    .replace(/\\implies/g, "⇒")
-    .replace(/\\quad/g, "  ")
-    .replace(/\\Delta/g, "Δ")
-    .replace(/\\Lambda/g, "Λ")
-    .replace(/\\Omega/g, "Ω")
-    .replace(/\\pi/g, "π")
-    .replace(/\\mu/g, "μ")
-    .replace(/\\nu/g, "ν")
-    .replace(/\\alpha/g, "α")
-    .replace(/\\rho/g, "ρ")
-    .replace(/\\hbar/g, "ℏ")
-    .replace(/\\dot\{m\}/g, "ṁ")
-    .replace(/\^\{([^}]*)\}/g, "^$1")
-    .replace(/_\{([^}]*)\}/g, "_$1")
-    .replace(/\\/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
+const subscribeCodexNoop = () => () => {};
 
 export default function SpaceCodexContainer() {
+  const isNative = useSyncExternalStore(subscribeCodexNoop, isCapacitorNative, () => IS_MOBILE_BUILD);
+
+  // Packaged native mobile app renders the bespoke large-type Magazine Space Codex
+  if (IS_MOBILE_BUILD || isNative) {
+    return <MobileSpaceCodex />;
+  }
+
+  return <DesktopSpaceCodexContainer />;
+}
+
+function DesktopSpaceCodexContainer() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<CodexCategory | "all">("all");
   const [selectedDifficulty, setSelectedDifficulty] = useState<
@@ -129,6 +110,23 @@ export default function SpaceCodexContainer() {
       // ignore storage errors
     }
   }, []);
+
+  // Android hardware Back button closes AI terminal or mobile reading sheet first
+  useEffect(() => {
+    const onNativeBack = (e: Event) => {
+      if (isAiTerminalOpen) {
+        e.preventDefault();
+        setIsAiTerminalOpen(false);
+        return;
+      }
+      if (mobileSheetOpen) {
+        e.preventDefault();
+        setMobileSheetOpen(false);
+      }
+    };
+    window.addEventListener("cakrapala:back", onNativeBack);
+    return () => window.removeEventListener("cakrapala:back", onNativeBack);
+  }, [isAiTerminalOpen, mobileSheetOpen]);
 
   const toggleBookmark = useCallback((id: string) => {
     setBookmarks((prev) => {
@@ -513,7 +511,7 @@ export default function SpaceCodexContainer() {
       />
 
       {/* ── 1. Compact Corner-Pinned Top Command Bar ──────────────────────── */}
-      <header className="relative z-30 shrink-0 border-b border-white/[0.07] bg-[#02040a]/85 px-2 py-2 backdrop-blur-2xl sm:px-3">
+      <header className="relative z-30 shrink-0 border-b border-white/[0.07] bg-[#02040a]/85 px-safe pt-safe pb-2 backdrop-blur-2xl sm:px-3">
         <div className="flex w-full items-center justify-between gap-2">
           {/* Top-Left Corner Capsule (matches /solar-system, /sky, /asteroids, /satellites) */}
           <div className="flex h-8 shrink-0 items-center rounded-full border border-white/[0.10] bg-[#030714]/75 p-0.5 pr-3">
@@ -672,8 +670,8 @@ export default function SpaceCodexContainer() {
           </div>
         </div>
 
-        {/* Ultra-Slim A–Z Scrubber Strip */}
-        <div className="mt-1.5 flex items-center gap-0.5 overflow-x-auto font-mono text-[9.5px]">
+        {/* Ultra-Slim A–Z Scrubber Strip (auto-hidden on ultra-short landscape phone height to maximize reading space) */}
+        <div className="no-scrollbar mt-1.5 flex items-center gap-0.5 overflow-x-auto font-mono text-[9.5px] [@media(max-height:460px)]:hidden">
           <button
             type="button"
             onClick={() => setSelectedLetter("all")}
@@ -717,10 +715,10 @@ export default function SpaceCodexContainer() {
         </div>
       </header>
 
-      {/* ── 3. Split-Pane Master-Detail Observatory Workspace ─────────────── */}
+      {/* ── 3. Split-Pane Master-Detail Observatory Workspace (2-column even on landscape phones md+) ── */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         {/* Left Master Index Column */}
-        <aside className="flex h-full w-full flex-col border-r border-white/[0.07] bg-[#02050d]/85 lg:w-[400px] xl:w-[440px]">
+        <aside className="flex h-full w-full flex-col border-r border-white/[0.07] bg-[#02050d]/85 md:w-[270px] lg:w-[400px] xl:w-[440px]">
           {/* Daily Term Spotlight Banner (when no filters active) */}
           {!hasFilters && featuredEntry && (
             <button
@@ -836,15 +834,15 @@ export default function SpaceCodexContainer() {
           </div>
         </aside>
 
-        {/* Right Full Editorial Technical Dossier (Desktop Permanent Pane) */}
-        <main className="hidden h-full flex-1 overflow-hidden bg-[#030714]/65 lg:block">
+        {/* Right Full Editorial Technical Dossier (Permanent Pane on Landscape Phones & Desktop md+) */}
+        <main className="hidden h-full flex-1 overflow-hidden bg-[#030714]/65 md:block">
           {activeEntry && renderDetailContent(activeEntry)}
         </main>
       </div>
 
-      {/* Mobile Full-Screen Reading Sheet */}
+      {/* Narrow Portrait Mobile Full-Screen Reading Sheet (< md) */}
       {mobileSheetOpen && activeEntry && (
-        <div className="fixed inset-0 z-50 bg-[#02050e] lg:hidden">
+        <div className="fixed inset-0 z-50 bg-[#02050e] pt-safe pb-safe md:hidden">
           {renderDetailContent(activeEntry)}
         </div>
       )}

@@ -8,7 +8,8 @@
  */
 
 import { useState } from "react";
-import { X } from "lucide-react";
+import { ReticleCloseIcon } from "@/components/mobile/BumantaraSpaceIcons";
+import SkyHudFrame from "@/components/sky/SkyHudFrame";
 import { DETAILED_PLANET_DATA } from "@/lib/astronomy/planetDetailedData";
 import type { LivePlanetTelemetry } from "@/lib/astronomy/solarSystemPhysics";
 import type { PlanetId } from "@/lib/astronomy/types";
@@ -16,6 +17,7 @@ import type { PlanetId } from "@/lib/astronomy/types";
 type Props = {
   selectedPlanetId: PlanetId | null;
   liveTelemetry?: LivePlanetTelemetry | null;
+  compact?: boolean;
   onClose: () => void;
 };
 
@@ -33,6 +35,7 @@ const TABS: { id: TabId; label: string }[] = [
 export default function PlanetInfoPanel({
   selectedPlanetId,
   liveTelemetry,
+  compact = false,
   onClose,
 }: Props) {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
@@ -42,26 +45,35 @@ export default function PlanetInfoPanel({
     : null;
   if (!planet) return null;
 
-  return (
-    <aside
-      className="pointer-events-auto fixed inset-x-3 bottom-20 z-30 flex max-h-[52vh] flex-col overflow-hidden rounded-2xl border border-white/[0.10] bg-[#030714]/56 text-slate-100 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.1)] md:inset-auto md:top-20 md:right-5 md:bottom-24 md:max-h-none md:w-[350px]"
-      aria-label="Celestial Body Inspector"
-    >
+  const panelBody = (
+    <div className="flex h-full w-full flex-col overflow-hidden text-slate-100">
       {/* Sticky Minimal Header */}
-      <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
-        <div className="flex items-center gap-3">
-          <div className="h-8 w-8 shrink-0 overflow-hidden rounded-full border border-white/25 shadow-sm">
+      <div
+        className={`flex items-center justify-between border-b border-white/[0.08] ${
+          compact ? "px-3.5 py-2.5" : "px-5 py-3.5"
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <div
+            className={`shrink-0 overflow-hidden rounded-full border border-sky-300/35 shadow-sm ${
+              compact ? "h-7 w-7" : "h-8 w-8"
+            }`}
+          >
             <img
               src={`/textures/planets/${planet.id}.jpg`}
               alt={planet.name}
               className="h-full w-full object-cover"
             />
           </div>
-          <div>
-            <h2 className="font-[family-name:var(--font-orbitron)] text-sm font-medium tracking-[0.14em] text-white uppercase">
+          <div className="min-w-0">
+            <h2
+              className={`truncate font-[family-name:var(--font-orbitron)] font-medium tracking-[0.14em] text-white uppercase ${
+                compact ? "text-xs" : "text-sm"
+              }`}
+            >
               {planet.name}
             </h2>
-            <p className="text-[10px] tracking-[0.08em] text-slate-400">
+            <p className="truncate text-[9.5px] tracking-[0.08em] text-slate-400">
               {planet.classification}
             </p>
           </div>
@@ -72,24 +84,28 @@ export default function PlanetInfoPanel({
           onClick={onClose}
           aria-label="Close Inspector"
           title="Return to Overview (Esc)"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/12 hover:text-white"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.04] text-slate-300 transition-colors hover:border-sky-300/40 hover:bg-sky-400/14 hover:text-white active:scale-90"
         >
-          <X className="h-3.5 w-3.5" />
+          <ReticleCloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
+      <div
+        className={`flex flex-1 flex-col gap-3 overflow-y-auto ${
+          compact ? "p-3.5" : "gap-4 p-5"
+        }`}
+      >
         {/* Clean Pill Tabs */}
-        <div className="grid grid-cols-6 gap-0.5 rounded-xl border border-white/[0.07] bg-white/[0.03] p-1 font-mono text-[9.5px]">
+        <div className="grid grid-cols-6 gap-0.5 border border-white/[0.08] bg-white/[0.03] p-0.5 font-mono text-[9px]">
           {TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`cursor-pointer rounded-lg py-1.5 text-center font-medium uppercase transition-all ${
+              className={`cursor-pointer py-1.5 text-center font-medium uppercase transition-all ${
                 activeTab === tab.id
-                  ? "bg-white/14 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                  ? "bg-sky-400/20 text-sky-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.22)]"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -250,6 +266,28 @@ export default function PlanetInfoPanel({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <aside
+        className="pointer-events-auto fixed top-14 right-2.5 bottom-15 z-30 w-[min(45vw,310px)] pr-safe"
+        aria-label="Celestial Body Inspector"
+      >
+        <SkyHudFrame chamferPx={14} tone="cyan" density="frosted" accentNotches className="h-full w-full">
+          {panelBody}
+        </SkyHudFrame>
+      </aside>
+    );
+  }
+
+  return (
+    <aside
+      className="pointer-events-auto fixed inset-x-3 bottom-20 z-30 flex max-h-[52vh] flex-col overflow-hidden rounded-2xl border border-white/[0.10] bg-[#030714]/56 text-slate-100 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.1)] md:inset-auto md:top-16 md:right-4 md:bottom-18 md:max-h-none md:w-[320px] lg:top-20 lg:right-5 lg:bottom-24 lg:w-[350px]"
+      aria-label="Celestial Body Inspector"
+    >
+      {panelBody}
     </aside>
   );
 }

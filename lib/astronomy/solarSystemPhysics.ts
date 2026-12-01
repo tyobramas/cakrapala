@@ -14,6 +14,10 @@
 import * as Astronomy from "astronomy-engine";
 import { Vector3 } from "@babylonjs/core";
 import type { PlanetId } from "./types";
+import {
+  solveHeliocentricCometEqj,
+  type CometOrbitalElements,
+} from "./topocentricComets";
 
 export type OrbitingPlanetId = Exclude<PlanetId, "sun">;
 
@@ -22,6 +26,9 @@ export const MU_SUN_KM3_S2 = 1.32712440018e11;
 
 /** Exact Astronomical Unit in kilometres (IAU 2012). */
 export const AU_IN_KM = 149597870.7;
+
+/** Speed of light in vacuum (km/s). */
+export const SPEED_OF_LIGHT_KM_S = 299792.458;
 
 /** J2000 Mean Obliquity of the Ecliptic (radians, 23.4392911°). */
 const OBLIQUITY_J2000_RAD = (23.4392911 * Math.PI) / 180;
@@ -151,7 +158,7 @@ export function auToSceneRadius(rAU: number): number {
  * Babylon.js Ecliptic Cartesian units (XZ = Ecliptic plane, +Y = North Ecliptic Pole,
  * +X = Vernal Equinox λ=0°, +Z = λ=90°).
  */
-function equatorialAuToEclipticScene(
+export function equatorialAuToEclipticScene(
   eqX: number,
   eqY: number,
   eqZ: number,
@@ -276,4 +283,122 @@ export function computeMoonEclipticDirection(
     out.set(1, 0, 0);
   }
   return out;
+}
+
+export interface InterBodyDistanceResult {
+  distanceAu: number;
+  distanceKm: number;
+  lightTimeSec: number;
+  lightTimeFormatted: string;
+}
+
+/**
+ * Returns the exact J2000 equatorial heliocentric Cartesian vector (x, y, z in AU)
+ * for any Solar System body (`sun`, planets, `moon`, or a loaded comet `comet:<id>`).
+ */
+export function getSolarBodyHeliocentricAu(
+  bodyId: string,
+  date: Date,
+  comets: readonly CometOrbitalElements[] = [],
+): { x: number; y: number; z: number } | null {
+  if (bodyId === "sun") return { x: 0, y: 0, z: 0 };
+
+  if (bodyId === "moon") {
+    const earth = Astronomy.HelioVector(Astronomy.Body.Earth, date);
+    const geoMoon = Astronomy.GeoVector(Astronomy.Body.Moon, date, false);
+    return {
+      x: earth.x + geoMoon.x,
+      y: earth.y + geoMoon.y,
+      z: earth.z + geoMoon.z,
+    };
+  }
+
+  if (bodyId.startsWith("comet:")) {
+    const cid = bodyId.slice(6);
+    const comet = comets.find((c) => c.id === cid);
+    if (!comet) return null;
+    const jdTT = Astronomy.MakeTime(date).tt + 2451545.0;
+    const solved = solveHeliocentricCometEqj(comet, jdTT);
+    return { x: solved.x, y: solved.y, z: solved.z };
+  }
+
+  const planetConst = REAL_PLANET_CONSTANTS[bodyId as OrbitingPlanetId];
+  if (!planetConst) return null;
+  const v = Astronomy.HelioVector(planetConst.body, date);
+  return { x: v.x, y: v.y, z: v.z };
+}
+
+export function formatLightTimeDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0s";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return `${hrs}h ${String(remMin).padStart(2, "0")}m`;
+}
+
+/**
+ * Computes exact true 3D physical distance (AU, km) and one-way radio light time
+ * from un-compressed J2000 heliocentric coordinates between any two Solar System bodies.
+ */
+export function computeInterBodyDistance(
+  idA: string,
+  idB: string,
+  date: Date,
+  comets: readonly CometOrbitalElements[] = [],
+): InterBodyDistanceResult | null {
+  const a = getSolarBodyHeliocentricAu(idA, date, comets);
+  const b = getSolarBodyHeliocentricAu(idB, date, comets);
+  if (!a || !b) return null;
+
+  const distanceAu = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  const distanceKm = distanceAu * AU_IN_KM;
+  const lightTimeSec = distanceKm / SPEED_OF_LIGHT_KM_S;
+
+  return {
+    distanceAu,
+    distanceKm,
+    lightTimeSec,
+    lightTimeFormatted: formatLightTimeDuration(lightTimeSec),
+  };
+}
+
+/**
+ * Samples a real comet's 3D inclined orbital arc around its perihelion (`tpJd`),
+ * gracefully clipping aphelion tails beyond `maxAu` (38 AU) so long-period / Halley
+ * comets fit cleanly in the Solar System 3D scene.
+ */
+export function sampleCometOrbitScenePoints(
+  comet: CometOrbitalElements,
+  referenceDate: Date,
+  maxAu: number = 38,
+  steps: number = 120,
+): Vector3[] {
+  const JD_UNIX = 2440587.5;
+  const targetJd = referenceDate.getTime() / 86400_000 + JD_UNIX;
+  // Determine orbital span to sample: bounded full ellipse when a < 18 AU, else ±6 years around target
+  const periodDays =
+    comet.e < 0.99 && comet.q / (1 - comet.e) < 18
+      ? Math.pow(comet.q / (1 - comet.e), 1.5) * 365.25
+      : 365.25 * 14;
+  const centerJd = Math.abs(targetJd - comet.tpJd) < periodDays * 0.6 ? comet.tpJd : targetJd;
+  const startJd = centerJd - periodDays * 0.5;
+
+  const points: Vector3[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const jd = startJd + (i / steps) * periodDays;
+    const eq = solveHeliocentricCometEqj(comet, jd);
+    const { scenePos, distanceAU } = equatorialAuToEclipticScene(
+      eq.x,
+      eq.y,
+      eq.z,
+      new Vector3(),
+    );
+    if (distanceAU <= maxAu) {
+      points.push(scenePos);
+    }
+  }
+  return points;
 }

@@ -23,6 +23,8 @@ import {
     type PreparedSatellite,
 } from "@/lib/satellites/catalogPropagation";
 import { parseCelestrakOmmCatalog } from "@/lib/satellites/celestrakCatalog";
+import { apiFetch } from "@/lib/mobile/apiClient";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 import {
     loadCachedCatalog,
     saveCachedCatalog,
@@ -45,6 +47,8 @@ import SatelliteDetailPanel from "./SatelliteDetailPanel";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 
 const PROPAGATION_INTERVAL_MS = 5_000;
+const MOBILE_PROPAGATION_INTERVAL_MS = 8_000;
+const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 const EMPTY_SATELLITES: readonly SatelliteOmmRecord[] = [];
 const EMPTY_FLOAT64 = new Float64Array(0);
 const EMPTY_UINT8 = new Uint8Array(0);
@@ -194,12 +198,30 @@ export default function OrbitalCatalogClient() {
     const [showFleetBrowser, setShowFleetBrowser] = useState(true);
     const [calculationLatencyMs, setCalculationLatencyMs] = useState(1.8);
 
-    // Collapse right catalog drawer automatically on narrow viewports so 3D globe stays open
+    // Collapse right catalog drawer automatically on narrow/native viewports so 3D globe stays open
     useEffect(() => {
-        if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        if (
+            typeof window !== "undefined" &&
+            (window.innerWidth < 1024 || isCapacitorNative())
+        ) {
             queueMicrotask(() => setShowFleetBrowser(false));
         }
     }, []);
+
+    // Handle native Android hardware Back button: deselect satellite or close browser before navigating home
+    useEffect(() => {
+        const onNativeBack = (event: Event) => {
+            if (selectedNoradId !== null) {
+                setSelectedNoradId(null);
+                event.preventDefault();
+            } else if (showFleetBrowser && (window.innerWidth < 1024 || isCapacitorNative())) {
+                setShowFleetBrowser(false);
+                event.preventDefault();
+            }
+        };
+        window.addEventListener("cakrapala:back", onNativeBack);
+        return () => window.removeEventListener("cakrapala:back", onNativeBack);
+    }, [selectedNoradId, showFleetBrowser]);
 
     // Synchronize selectedNoradId to ref
     useEffect(() => {
@@ -312,9 +334,13 @@ export default function OrbitalCatalogClient() {
             if (propagationTimerRef.current) {
                 clearInterval(propagationTimerRef.current);
             }
+            const intervalMs =
+                IS_MOBILE_BUILD || isCapacitorNative()
+                    ? MOBILE_PROPAGATION_INTERVAL_MS
+                    : PROPAGATION_INTERVAL_MS;
             propagationTimerRef.current = setInterval(
                 runMainThreadPropagation,
-                PROPAGATION_INTERVAL_MS
+                intervalMs
             );
         };
 
@@ -366,9 +392,13 @@ export default function OrbitalCatalogClient() {
                         clearInterval(propagationTimerRef.current);
                     }
 
+                    const workerIntervalMs =
+                        IS_MOBILE_BUILD || isCapacitorNative()
+                            ? MOBILE_PROPAGATION_INTERVAL_MS
+                            : PROPAGATION_INTERVAL_MS;
                     propagationTimerRef.current = setInterval(
                         requestWorkerPropagation,
-                        PROPAGATION_INTERVAL_MS
+                        workerIntervalMs
                     );
 
                     return;
@@ -472,8 +502,13 @@ export default function OrbitalCatalogClient() {
                 });
         }
 
-        // 3. Background live fetch from CelesTrak relay API
-        fetch("/api/satellites/catalog?limit=1000", {
+        // 3. Background live fetch from CelesTrak relay API (skip immediately in offline/unconfigured mobile builds)
+        const skipLiveApi =
+            (IS_MOBILE_BUILD || isCapacitorNative()) && !process.env.NEXT_PUBLIC_API_BASE_URL;
+        if (skipLiveApi) {
+            queueMicrotask(() => setIsLiveSyncing(false));
+        } else {
+        apiFetch("/api/satellites/catalog?limit=1000", {
             cache: "no-store",
             signal: abortController.signal,
         })
@@ -527,6 +562,7 @@ export default function OrbitalCatalogClient() {
                     );
                 }
             });
+        }
 
         return () => {
             disposed = true;
@@ -698,30 +734,40 @@ export default function OrbitalCatalogClient() {
             </div>
 
             {/* ── 2. Corner-Pinned Compact Top Header Bar ────────────────────── */}
-            <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-2 pt-2 sm:px-2.5 sm:pt-2.5">
-                <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
-                    {/* Top-Left Corner Capsule */}
-                    <div className="flex h-8 shrink-0 items-center rounded-full border border-white/[0.10] bg-[#030714]/72 p-0.5 pr-3 backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+            <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-safe pt-safe">
+                <div className="pointer-events-auto flex w-full items-center justify-between gap-2 px-2 pt-2 sm:px-2.5 sm:pt-2.5">
+                    {/* Top-Left Corner Capsule (enlarged on mobile for effortless touch) */}
+                    <div className="flex h-10 shrink-0 items-center rounded-full border border-white/[0.12] bg-[#030714]/78 p-1 pr-3.5 backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)] lg:h-8 lg:p-0.5 lg:pr-3">
                         <Link
                             href="/"
                             aria-label="Back to Home"
                             title="Back to Home"
-                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-white/[0.10] hover:text-white"
+                            className="group inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-200 transition-colors hover:bg-white/[0.10] hover:text-white active:scale-95 lg:h-7 lg:w-7"
                         >
-                            <ArrowLeft className="h-3.5 w-3.5 transition-transform group-hover:-translate-x-0.5" />
+                            <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5 lg:h-3.5 lg:w-3.5" />
                         </Link>
 
-                        <span className="mx-1 h-3.5 w-px bg-white/[0.12]" />
+                        <span className="mx-1 h-4 w-px bg-white/[0.12] lg:h-3.5" />
 
                         <div className="flex items-center gap-1.5 pl-1">
-                            <Image
-                                src="/cakrapala1.png"
-                                alt="Cakrapala"
-                                width={18}
-                                height={18}
-                                className="h-[18px] w-[18px] rounded-full object-contain opacity-95"
-                            />
-                            <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-medium tracking-[0.18em] text-white/95">
+                            {IS_MOBILE_BUILD || isCapacitorNative() ? (
+                                <Image
+                                    src="/bumantara-icon.jpg"
+                                    alt="Bumantara"
+                                    width={20}
+                                    height={20}
+                                    className="h-5 w-5 rounded-full object-cover ring-1 ring-[#e8c682]/45"
+                                />
+                            ) : (
+                                <Image
+                                    src="/cakrapala1.png"
+                                    alt="Cakrapala"
+                                    width={18}
+                                    height={18}
+                                    className="h-[18px] w-[18px] rounded-full object-contain opacity-95"
+                                />
+                            )}
+                            <span className="font-[family-name:var(--font-orbitron)] text-[10.5px] font-medium tracking-[0.18em] text-white/95 lg:text-[10px]">
                                 SATELLITES
                             </span>
                         </div>
@@ -729,17 +775,17 @@ export default function OrbitalCatalogClient() {
 
                     {/* Top-Center: Mode Switcher + Compact Live SGP4 Status Pill */}
                     <div className="flex items-center gap-1.5">
-                        <div className="flex h-8 items-center rounded-full border border-white/[0.10] bg-[#030714]/72 p-0.5 font-mono text-[10px] backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+                        <div className="flex h-10 items-center rounded-full border border-white/[0.12] bg-[#030714]/78 p-1 font-mono text-[11px] backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)] lg:h-8 lg:p-0.5 lg:text-[10px]">
                             <Link
                                 href="/satellites"
-                                className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 font-medium tracking-wider text-slate-400 uppercase transition-colors hover:bg-white/[0.06] hover:text-white"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 font-medium tracking-wider text-slate-300 uppercase transition-colors hover:bg-white/[0.06] hover:text-white active:scale-95 lg:h-7 lg:px-3"
                             >
-                                <Radio className="h-3 w-3" />
+                                <Radio className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
                                 <span>Focus</span>
                             </Link>
-                            <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.14] px-3 font-medium tracking-wider text-white uppercase">
-                                <Layers className="h-3 w-3 text-sky-300" />
-                                <span className="hidden sm:inline">Catalog 1,000+</span>
+                            <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/[0.14] px-3.5 font-medium tracking-wider text-white uppercase lg:h-7 lg:px-3">
+                                <Layers className="h-3.5 w-3.5 text-[#e8c682] lg:h-3 lg:w-3 lg:text-sky-300" />
+                                <span className="hidden sm:inline">Catalog 1k+</span>
                                 <span className="sm:hidden">1k+</span>
                             </span>
                         </div>
@@ -780,13 +826,13 @@ export default function OrbitalCatalogClient() {
                             type="button"
                             onClick={() => setShowLighting((l) => !l)}
                             title="Toggle Real-Time Sunlight & Earth Day/Night Terminator"
-                            className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-medium uppercase backdrop-blur-2xl transition-all ${
+                            className={`flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-[11px] font-medium uppercase backdrop-blur-2xl transition-all active:scale-95 lg:h-8 lg:px-2.5 lg:text-[10px] ${
                                 showLighting
                                     ? "border-amber-400/35 bg-amber-400/15 text-amber-200"
-                                    : "border-white/[0.10] bg-[#030714]/72 text-slate-400 hover:border-white/25 hover:text-white"
+                                    : "border-white/[0.12] bg-[#030714]/78 text-slate-300 hover:border-white/25 hover:text-white"
                             }`}
                         >
-                            <Sun className="h-3.5 w-3.5" />
+                            <Sun className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
                             <span className="hidden md:inline">Day/Night</span>
                         </button>
 
@@ -794,19 +840,19 @@ export default function OrbitalCatalogClient() {
                             type="button"
                             onClick={() => setShowFleetBrowser((b) => !b)}
                             title="Toggle Satellite Search & Constellation Browser"
-                            className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-[10px] font-medium tracking-wider uppercase backdrop-blur-2xl transition-all ${
+                            className={`flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 font-mono text-[11px] font-medium tracking-wider uppercase backdrop-blur-2xl transition-all active:scale-95 lg:h-8 lg:px-3 lg:text-[10px] ${
                                 showFleetBrowser
-                                    ? "border-white/25 bg-white/[0.12] text-white"
-                                    : "border-white/[0.10] bg-[#030714]/72 text-slate-300 hover:border-white/25 hover:text-white"
+                                    ? "border-white/25 bg-white/[0.14] text-white"
+                                    : "border-white/[0.12] bg-[#030714]/78 text-slate-200 hover:border-white/25 hover:text-white"
                             }`}
                         >
                             {showFleetBrowser ? (
-                                <PanelRightClose className="h-3.5 w-3.5" />
+                                <PanelRightClose className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
                             ) : (
-                                <PanelRightOpen className="h-3.5 w-3.5" />
+                                <PanelRightOpen className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
                             )}
                             <span className="hidden sm:inline">Explorer</span>
-                            <span className="rounded-full bg-white/[0.10] px-1.5 py-0.5 text-[9px] tabular-nums text-sky-200">
+                            <span className="rounded-full bg-white/[0.12] px-2 py-0.5 text-[9.5px] tabular-nums text-[#f3dfb8] lg:text-sky-200">
                                 {filteredSatellites.length.toLocaleString()}
                             </span>
                         </button>
@@ -992,7 +1038,15 @@ export default function OrbitalCatalogClient() {
                                     <button
                                         key={sat.NORAD_CAT_ID}
                                         type="button"
-                                        onClick={() => setSelectedNoradId(sat.NORAD_CAT_ID)}
+                                        onClick={() => {
+                                            setSelectedNoradId(sat.NORAD_CAT_ID);
+                                            if (
+                                                typeof window !== "undefined" &&
+                                                (window.innerWidth < 1024 || isCapacitorNative())
+                                            ) {
+                                                setShowFleetBrowser(false);
+                                            }
+                                        }}
                                         className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                                             isSel
                                                 ? "bg-sky-400/[0.14]"
@@ -1037,11 +1091,11 @@ export default function OrbitalCatalogClient() {
 
             {/* ── 6. Bottom-Center Compact Floating Camera Presets Dock ──────── */}
             <div
-                className={`pointer-events-none fixed bottom-3 left-1/2 z-20 -translate-x-1/2 transition-all duration-200 ${
+                className={`pointer-events-none fixed bottom-3 left-1/2 z-20 -translate-x-1/2 pb-safe transition-all duration-200 ${
                     showFleetBrowser ? "lg:-translate-x-[calc(50%+168px)]" : ""
                 }`}
             >
-                <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/[0.10] bg-[#030714]/76 p-1 font-mono text-[10px] backdrop-blur-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)]">
+                <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#e8c682]/22 bg-[#030714]/82 p-1.5 font-mono text-[11px] backdrop-blur-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] lg:gap-0.5 lg:border-white/[0.10] lg:p-1 lg:text-[10px]">
                     {CAMERA_PRESETS.map((preset) => {
                         const active = cameraPreset === preset.id;
                         return (
@@ -1049,10 +1103,10 @@ export default function OrbitalCatalogClient() {
                                 key={preset.id}
                                 type="button"
                                 onClick={() => setCameraPreset(preset.id)}
-                                className={`h-7 cursor-pointer rounded-full px-2.5 font-medium transition-all ${
+                                className={`h-9 cursor-pointer rounded-full px-3 font-medium transition-all active:scale-95 lg:h-7 lg:px-2.5 ${
                                     active
-                                        ? "bg-white/[0.14] text-white"
-                                        : "text-slate-400 hover:bg-white/[0.06] hover:text-white"
+                                        ? "bg-[#e8c682]/18 text-[#fdf6e7] lg:bg-white/[0.14] lg:text-white"
+                                        : "text-slate-300 hover:bg-white/[0.06] hover:text-white lg:text-slate-400"
                                 }`}
                             >
                                 {preset.label}

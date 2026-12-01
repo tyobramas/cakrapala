@@ -19,6 +19,7 @@
 import { useRef, useEffect } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 
 export interface OrbitPoint {
   lat: number;
@@ -237,22 +238,33 @@ export default function CesiumISSGlobe({
     const skyMesh = new THREE.Mesh(skyGeo, skyMat);
     scene.add(skyMesh);
 
-    // ── 3. Photorealistic 8K Earth with True Real-Time Day/Night Solar Terminator & City Lights ──
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-    const dayMap = textureLoader.load("/textures/planets/earth_day_8k.webp");
+    // ── 3. Photorealistic Earth (fast 2K bundled NASA maps on mobile, 8K on desktop) ──
+    const isMobileGlobe = isCapacitorNative() || width < 1024;
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobileGlobe ? 4 : 8);
+    const dayMap = textureLoader.load(
+      isMobileGlobe ? "/textures/planets/earth.jpg" : "/textures/planets/earth_day_8k.webp",
+    );
     dayMap.colorSpace = THREE.SRGBColorSpace;
     dayMap.anisotropy = maxAniso;
 
     const waterMaskMap = textureLoader.load("/textures/planets/earth_water_mask.png");
-    const nightMap = textureLoader.load("/textures/planets/earth_night_8k.webp");
+    const nightMap = textureLoader.load(
+      isMobileGlobe ? "/textures/planets/earth_night.jpg" : "/textures/planets/earth_night_8k.webp",
+    );
     nightMap.colorSpace = THREE.SRGBColorSpace;
     nightMap.anisotropy = maxAniso;
 
-    const cloudsMap = textureLoader.load("/textures/planets/earth_clouds_8k.webp");
+    const cloudsMap = textureLoader.load(
+      isMobileGlobe ? "/textures/planets/earth_clouds_2k.webp" : "/textures/planets/earth_clouds_8k.webp",
+    );
     cloudsMap.colorSpace = THREE.SRGBColorSpace;
     cloudsMap.anisotropy = maxAniso;
 
-    const earthGeo = new THREE.SphereGeometry(GLOBE_RADIUS, 96, 96);
+    const earthGeo = new THREE.SphereGeometry(
+      GLOBE_RADIUS,
+      isMobileGlobe ? 56 : 96,
+      isMobileGlobe ? 56 : 96,
+    );
 
     // Exact real-time VSOP87 subsolar vector in Earth-Fixed coordinates
     const sunDir = latLonAltToVector3(

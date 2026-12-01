@@ -15,7 +15,38 @@ import type { NextConfig } from "next";
  *   Set at runtime in CesiumViewer.tsx via setCesiumBaseUrl() → window.CESIUM_BASE_URL = "/cesium".
  */
 
+const isMobileExport = process.env.BUILD_TARGET === "mobile";
+
 const nextConfig: NextConfig = {
+  // Dual-target mobile static export (ONLY active when BUILD_TARGET=mobile; web build stays 100% untouched)
+  ...(isMobileExport
+    ? {
+        output: "export" as const,
+        trailingSlash: true,
+        images: { unoptimized: true },
+        distDir: "out",
+        env: {
+          NEXT_PUBLIC_BUILD_TARGET: "mobile",
+        },
+        typescript: {
+          tsconfigPath: "tsconfig.mobile.json",
+        },
+      }
+    : {
+        // Allow Bumantara mobile app to fetch public celestial textures cleanly over HTTPS
+        async headers() {
+          return [
+            {
+              source: "/textures/:path*",
+              headers: [
+                { key: "Access-Control-Allow-Origin", value: "*" },
+                { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+              ],
+            },
+          ];
+        },
+      }),
+
   // Disable floating development indicator badge
   devIndicators: false,
 

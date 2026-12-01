@@ -55,6 +55,11 @@ import {
   createAsteroidBelt,
   type AsteroidBeltHandle,
 } from "@/lib/babylon/createAsteroidBelt";
+import {
+  createSolarComets,
+  type SolarCometManager,
+} from "@/lib/babylon/createComets";
+import type { CometOrbitalElements } from "@/lib/astronomy/topocentricComets";
 
 import { PLANET_DATA, SUN_DATA } from "@/lib/astronomy/planetData";
 import {
@@ -69,8 +74,9 @@ import {
   CAMERA_INITIAL_RADIUS,
   CAMERA_INITIAL_ALPHA,
   CAMERA_INITIAL_BETA,
-  CAMERA_MIN_RADIUS,
   CAMERA_MAX_RADIUS,
+  getCameraMinRadius,
+  getScaledBodyRadius,
 } from "@/lib/babylon/sceneConstants";
 import type { PlanetId } from "@/lib/astronomy/types";
 
@@ -83,9 +89,11 @@ export type SolarSystemSceneHandle = {
   resetCamera: () => void;
   deselectPlanet: () => void;
   focusPlanet: (id: PlanetId | null) => void;
+  focusComet: (cometId: string | null) => void;
   zoomIn: () => void;
   zoomOut: () => void;
   syncToNow: () => void;
+  setEpochDate: (date: Date) => void;
 };
 
 type Props = {
@@ -94,8 +102,11 @@ type Props = {
   daysPerSecond: number;
   showOrbits: boolean;
   showLabels: boolean;
+  showComets?: boolean;
+  comets?: CometOrbitalElements[];
   selectedPlanetId?: PlanetId | null;
   onPlanetSelected: (id: PlanetId | null) => void;
+  onCometSelected?: (cometId: string | null) => void;
   onEphemerisUpdate?: (snapshot: EphemerisSnapshot) => void;
 };
 
@@ -103,6 +114,8 @@ type SimRef = {
   isPaused: boolean;
   daysPerSecond: number;
   showLabels: boolean;
+  showComets: boolean;
+  showOrbits: boolean;
 };
 
 type CameraGlideState = {
@@ -122,8 +135,11 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
       daysPerSecond,
       showOrbits,
       showLabels,
+      showComets = true,
+      comets = [],
       selectedPlanetId,
       onPlanetSelected,
+      onCometSelected,
       onEphemerisUpdate,
     },
     ref
@@ -149,8 +165,10 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
     const orbitMeshesRef = useRef<OrbitMeshMap | null>(null);
     const labelsRef = useRef<LabelMap | null>(null);
     const asteroidBeltRef = useRef<AsteroidBeltHandle | null>(null);
+    const cometManagerRef = useRef<SolarCometManager | null>(null);
 
     const simEpochMsRef = useRef<number>(Date.now());
+    const forceRefreshEpochRef = useRef<boolean>(false);
     const trackedNodeRef = useRef<TransformNode | null>(null);
     const prevTrackedPosRef = useRef<Vector3 | null>(null);
 
@@ -167,6 +185,11 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
       onPlanetSelectedRef.current = onPlanetSelected;
     }, [onPlanetSelected]);
 
+    const onCometSelectedRef = useRef(onCometSelected);
+    useEffect(() => {
+      onCometSelectedRef.current = onCometSelected;
+    }, [onCometSelected]);
+
     const onEphemerisUpdateRef = useRef(onEphemerisUpdate);
     useEffect(() => {
       onEphemerisUpdateRef.current = onEphemerisUpdate;
@@ -176,13 +199,43 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
       isPaused,
       daysPerSecond,
       showLabels,
+      showComets,
+      showOrbits,
     });
 
     useEffect(() => {
       simRef.current.isPaused = isPaused;
       simRef.current.daysPerSecond = daysPerSecond;
       simRef.current.showLabels = showLabels;
-    }, [isPaused, daysPerSecond, showLabels]);
+      simRef.current.showComets = showComets;
+      simRef.current.showOrbits = showOrbits;
+      cometManagerRef.current?.update(
+        new Date(simEpochMsRef.current),
+        showComets,
+        showOrbits,
+      );
+    }, [isPaused, daysPerSecond, showLabels, showComets, showOrbits]);
+
+    // Sync loaded NASA/JPL 3D comets into Babylon scene cleanly without recreating planets/starfield
+    useEffect(() => {
+      const scene = sceneRef.current;
+      if (!scene) return;
+      cometManagerRef.current?.dispose();
+      cometManagerRef.current = null;
+      if (comets.length > 0) {
+        const mgr = createSolarComets(
+          scene,
+          comets,
+          new Date(simEpochMsRef.current),
+        );
+        mgr.update(
+          new Date(simEpochMsRef.current),
+          simRef.current.showComets,
+          simRef.current.showOrbits,
+        );
+        cometManagerRef.current = mgr;
+      }
+    }, [comets]);
 
     useEffect(() => {
       if (orbitMeshesRef.current) {
@@ -219,9 +272,9 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           if (!targetNode) return;
 
           const planetData = PLANET_DATA.find((p) => p.id === id);
-          const visualRadius = planetData
-            ? planetData.visualRadius
-            : SUN_DATA.visualRadius;
+          const visualRadius = getScaledBodyRadius(
+            planetData ? planetData.visualRadius : SUN_DATA.visualRadius
+          );
 
           trackedNodeRef.current = targetNode;
           prevTrackedPosRef.current = targetNode.getAbsolutePosition().clone();
@@ -229,7 +282,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           const zoomMultiplier = id === "saturn" ? 5.2 : isSun ? 4.4 : 4.2;
           const targetRadius = Math.max(3.2, visualRadius * zoomMultiplier);
           camera.lowerRadiusLimit = Math.max(
-            isSun ? 6.2 : 1.4,
+            isSun ? getCameraMinRadius() : 1.4,
             visualRadius * (id === "saturn" ? 2.8 : 1.7)
           );
           camera.panningDistanceLimit = 180;
@@ -244,7 +297,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
         } else {
           trackedNodeRef.current = null;
           prevTrackedPosRef.current = null;
-          camera.lowerRadiusLimit = CAMERA_MIN_RADIUS;
+          camera.lowerRadiusLimit = getCameraMinRadius();
           camera.panningDistanceLimit = 145;
 
           glideRef.current = {
@@ -287,12 +340,35 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
         focusPlanet(id: PlanetId | null) {
           initiateCameraFocus(id, false);
         },
+        focusComet(cometId: string | null) {
+          const camera = cameraRef.current;
+          if (!camera || !cometId) {
+            initiateCameraFocus(null, false);
+            return;
+          }
+          const node = cometManagerRef.current?.getNode(cometId);
+          if (!node) return;
+          camera.inertialRadiusOffset = 0;
+          camera.inertialPanningX = 0;
+          camera.inertialPanningY = 0;
+          trackedNodeRef.current = node;
+          prevTrackedPosRef.current = node.getAbsolutePosition().clone();
+          camera.lowerRadiusLimit = 1.6;
+          glideRef.current = {
+            active: true,
+            targetRadius: 7.5,
+            lerpTarget: true,
+            lerpRadius: true,
+            lerpAngles: false,
+          };
+          if (orbitMeshesRef.current) highlightSelectedOrbit(orbitMeshesRef.current, null);
+        },
         zoomIn() {
           const camera = cameraRef.current;
           if (!camera) return;
           glideRef.current.lerpRadius = false;
           const next = Math.max(
-            camera.lowerRadiusLimit ?? CAMERA_MIN_RADIUS,
+            camera.lowerRadiusLimit ?? getCameraMinRadius(),
             camera.radius * 0.72
           );
           camera.inertialRadiusOffset += (next - camera.radius) * 0.25;
@@ -307,13 +383,13 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           );
           camera.inertialRadiusOffset += (next - camera.radius) * 0.25;
         },
+        setEpochDate(targetDate: Date) {
+          simEpochMsRef.current = targetDate.getTime();
+          forceRefreshEpochRef.current = true;
+        },
         syncToNow() {
-          const now = new Date();
-          simEpochMsRef.current = now.getTime();
-          const earthRig = planetRigsRef.current?.get("earth");
-          if (earthRig) {
-            earthRig.mesh.rotation.y = computeEarthRotationY(now);
-          }
+          simEpochMsRef.current = Date.now();
+          forceRefreshEpochRef.current = true;
         },
       }),
       [initiateCameraFocus]
@@ -446,11 +522,21 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           );
 
           const liveTelemetry: Record<string, LivePlanetTelemetry> = {};
-          const shouldPublishUi =
-            performance.now() - lastUiPublishMs >= 160;
+          const needsInstantSnap = forceRefreshEpochRef.current;
+          if (needsInstantSnap) {
+            forceRefreshEpochRef.current = false;
+          }
 
-          if (deltaDays !== 0) {
+          const shouldPublishUi =
+            needsInstantSnap || performance.now() - lastUiPublishMs >= 160;
+
+          if (deltaDays !== 0 || needsInstantSnap) {
             asteroidBeltRef.current?.updateBySimDays(deltaDays);
+            cometManagerRef.current?.update(
+              simDate,
+              simRef.current.showComets,
+              simRef.current.showOrbits,
+            );
 
             for (const planet of PLANET_DATA) {
               const id = planet.id as OrbitingPlanetId;
@@ -615,10 +701,13 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           const hit = scene.pick(
             scene.pointerX,
             scene.pointerY,
-            (m) => !!(m.metadata?.planetId || m.metadata?.type === "sun")
+            (m) =>
+              !!(m.metadata?.planetId || m.metadata?.type === "sun" || m.metadata?.cometId)
           );
 
-          if (
+          if (hit?.hit && hit.pickedMesh?.metadata?.cometId) {
+            onCometSelectedRef.current?.(hit.pickedMesh.metadata.cometId as string);
+          } else if (
             hit?.hit &&
             (hit.pickedMesh?.metadata?.planetId ||
               hit.pickedMesh?.metadata?.type === "sun")
@@ -635,7 +724,8 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           const hit = scene.pick(
             scene.pointerX,
             scene.pointerY,
-            (m) => !!(m.metadata?.planetId || m.metadata?.type === "sun")
+            (m) =>
+              !!(m.metadata?.planetId || m.metadata?.type === "sun" || m.metadata?.cometId)
           );
           canvas.style.cursor = hit?.hit ? "pointer" : "grab";
         });
@@ -688,6 +778,8 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           }
         }
 
+        cometManagerRef.current?.dispose();
+        cometManagerRef.current = null;
         disposeLabels();
         if (engineRef.current) {
           engineRef.current.stopRenderLoop();

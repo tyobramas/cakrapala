@@ -1,4 +1,11 @@
+"use client";
+
+import { useSyncExternalStore } from "react";
 import Image from "next/image";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
+
+const subscribeNoop = () => () => {};
+const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 
 export interface ObservatoryLoaderProps {
   /** "fullscreen" covers the entire viewport (route transitions); "container" fills its parent panel. */
@@ -26,6 +33,14 @@ export default function ObservatoryLoader({
   progress,
   className = "",
 }: ObservatoryLoaderProps) {
+  const isCapacitor = useSyncExternalStore(
+    subscribeNoop,
+    isCapacitorNative,
+    () => IS_MOBILE_BUILD,
+  );
+  const isNative = IS_MOBILE_BUILD || isCapacitor;
+  const displayTitle = isNative && title.toUpperCase() === "CAKRAPALA" ? "BUMANTARA" : title;
+  const brandIconSrc = isNative ? "/bumantara-icon.jpg" : "/cakrapala1.png";
   const isFullscreen = variant === "fullscreen";
   const clampedProgress =
     typeof progress === "number" ? Math.max(0, Math.min(100, progress)) : null;
@@ -34,7 +49,7 @@ export default function ObservatoryLoader({
     <div
       role="status"
       aria-live="polite"
-      aria-label={`${title} — ${subtitle}`}
+      aria-label={`${displayTitle} — ${subtitle}`}
       className={[
         isFullscreen ? "fixed inset-0 z-50 h-[100dvh] w-screen" : "relative w-full h-full min-h-[260px]",
         "flex flex-col items-center justify-center overflow-hidden bg-[#02040a] text-slate-100 select-none",
@@ -119,14 +134,18 @@ export default function ObservatoryLoader({
           </svg>
 
           {/* Central frosted obsidian emblem jewel */}
-          <div className="animate-cakrapala-breathe relative flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.04] ring-1 ring-white/[0.14] shadow-[0_0_28px_rgba(148,163,184,0.12)] backdrop-blur-md">
+          <div className="animate-cakrapala-breathe relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full bg-white/[0.04] ring-1 ring-white/[0.14] shadow-[0_0_28px_rgba(148,163,184,0.12)] backdrop-blur-md">
             <Image
-              src="/cakrapala1.png"
-              alt="Cakrapala"
-              width={26}
-              height={26}
+              src={brandIconSrc}
+              alt={displayTitle}
+              width={44}
+              height={44}
               priority
-              className="h-6 w-6 rounded-full object-contain opacity-95"
+              className={
+                isNative
+                  ? "h-full w-full object-cover"
+                  : "h-6 w-6 rounded-full object-contain opacity-95"
+              }
             />
           </div>
         </div>
@@ -134,7 +153,7 @@ export default function ObservatoryLoader({
         {/* Editorial aerospace typography */}
         <div className="mt-7 flex flex-col items-center gap-2 text-center px-6">
           <span className="font-sans text-[11px] font-medium tracking-[0.42em] text-white/90 uppercase pl-[0.42em]">
-            {title}
+            {displayTitle}
           </span>
           <p className="font-mono text-[11px] tracking-[0.12em] text-slate-400/85">
             {subtitle}

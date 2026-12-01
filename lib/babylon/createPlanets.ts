@@ -28,6 +28,7 @@ import {
 
 import type { PlanetId } from "../astronomy/types";
 import { PLANET_DATA } from "../astronomy/planetData";
+import { getScaledBodyRadius } from "./sceneConstants";
 
 export type PlanetMeshMap = Map<PlanetId, Mesh>;
 
@@ -298,10 +299,12 @@ export function createPlanets(scene: Scene): {
       tiltNode.rotation.z = (astro.axialTiltDeg * Math.PI) / 180;
     }
 
+    const bodyRadius = getScaledBodyRadius(planet.visualRadius);
+
     // 3. High-segment planet sphere
     const mesh = MeshBuilder.CreateSphere(
       `planet_${planet.id}`,
-      { diameter: planet.visualRadius * 2, segments: 64 },
+      { diameter: bodyRadius * 2, segments: 64 },
       scene
     );
     mesh.parent = tiltNode;
@@ -326,25 +329,34 @@ export function createPlanets(scene: Scene): {
         return t;
       };
 
+      const isMobileDevice =
+        process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile" ||
+        (typeof window !== "undefined" &&
+          (Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) ||
+            window.innerWidth < 1024));
+      const use8K = supports8K && !isMobileDevice;
+
       const dayTex = loadTex(
-        supports8K
+        use8K
           ? "/textures/planets/earth_day_8k.webp"
-          : "/textures/planets/earth_4k.jpg"
+          : isMobileDevice
+            ? "/textures/planets/earth.jpg"
+            : "/textures/planets/earth_4k.jpg"
       );
       const nightTex = loadTex(
-        supports8K
+        use8K
           ? "/textures/planets/earth_night_8k.webp"
           : "/textures/planets/earth_night.jpg"
       );
       const specTex = loadTex(
-        supports8K
+        use8K
           ? "/textures/planets/earth_specular_8k.webp"
           : "/textures/planets/earth_water_mask.png"
       );
       const cloudTex = loadTex(
-        supports8K
+        use8K
           ? "/textures/planets/earth_clouds_8k.webp"
-          : "/textures/planets/earth_clouds2.jpg"
+          : "/textures/planets/earth_clouds_2k.webp"
       );
 
       const earthMat = new ShaderMaterial(
@@ -372,10 +384,11 @@ export function createPlanets(scene: Scene): {
       };
 
       // Earth's Moon positioned each frame via real geocentric lunar ephemeris (`computeMoonEclipticDirection`)
-      moonOrbitRadius = planet.visualRadius * 2.55;
+      // Capped cleanly so the Moon orbit stays well clear of Venus at exact inferior conjunction
+      moonOrbitRadius = Math.min(bodyRadius * 2.55, 2.85);
       moonMesh = MeshBuilder.CreateSphere(
         "earthMoon",
-        { diameter: planet.visualRadius * 0.52, segments: 32 },
+        { diameter: bodyRadius * 0.52, segments: 32 },
         scene
       );
       moonMesh.parent = orbitNode;
@@ -440,7 +453,7 @@ export function createPlanets(scene: Scene): {
       addAtmosphereRim(
         tiltNode,
         planet.id,
-        planet.visualRadius * 1.032,
+        bodyRadius * 1.032,
         new Color3(astro.atmoColor[0], astro.atmoColor[1], astro.atmoColor[2]),
         astro.atmoStrength,
         scene
@@ -449,9 +462,9 @@ export function createPlanets(scene: Scene): {
 
     // 5. Saturn & Uranus Ring Systems (parented to `tiltNode` so they NEVER wobble!)
     if (planet.hasRing) {
-      addSaturnRings(tiltNode, planet.visualRadius, scene);
+      addSaturnRings(tiltNode, bodyRadius, scene);
     } else if (planet.id === "uranus") {
-      addUranusRings(tiltNode, planet.visualRadius, scene);
+      addUranusRings(tiltNode, bodyRadius, scene);
     }
 
     meshes.set(planet.id, mesh);

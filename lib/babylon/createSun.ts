@@ -26,6 +26,7 @@ import {
 import {
   SUN_POINT_LIGHT_INTENSITY,
   SUN_POINT_LIGHT_RANGE,
+  getScaledBodyRadius,
 } from "./sceneConstants";
 import { SUN_DATA } from "../astronomy/planetData";
 
@@ -83,10 +84,12 @@ export interface SunHandle {
 export function createSun(scene: Scene): SunHandle {
   ensureCoronaShadersRegistered();
 
+  const sunRadius = getScaledBodyRadius(SUN_DATA.visualRadius);
+
   // ── 1. 4K Solar Photosphere Core ──────────────────────────────────────────
   const sun = MeshBuilder.CreateSphere(
     "sun",
-    { diameter: SUN_DATA.visualRadius * 2, segments: 64 },
+    { diameter: sunRadius * 2, segments: 64 },
     scene
   );
   sun.position = Vector3.Zero();
@@ -132,7 +135,7 @@ export function createSun(scene: Scene): SunHandle {
   const coronaMesh = MeshBuilder.CreateSphere(
     "sunCoronaHalo",
     {
-      diameter: SUN_DATA.visualRadius * 3.8,
+      diameter: sunRadius * 3.8,
       segments: 48,
       sideOrientation: Mesh.BACKSIDE,
     },

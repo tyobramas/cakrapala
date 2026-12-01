@@ -6,6 +6,8 @@ import Image from "next/image";
 import dynamic from "next/dynamic";
 import { AsteroidNeoObject, AsteroidFeedSummary } from "@/lib/asteroid/types";
 import { OpsModeProvider } from "@/lib/ui/opsMode";
+import { apiFetch, OfflineApiError } from "@/lib/mobile/apiClient";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 import AsteroidFeedPanel from "./AsteroidFeedPanel";
 import AsteroidDetailModal from "./AsteroidDetailModal";
@@ -64,13 +66,15 @@ function TrackerShell() {
   const [showScaleBar, setShowScaleBar] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [lastFetchedAt, setLastFetchedAt] = useState<Date | null>(null);
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
   // Fetch asteroid data from NASA JPL NeoWs API (supports 1D / 3D / 7D range)
   const fetchAsteroids = useCallback(async (startDate: string, rangeDays: ScanRangeDays) => {
     setIsLoading(true);
+    setOfflineNotice(null);
     try {
       const endDate = rangeDays === 1 ? startDate : addDaysIso(startDate, rangeDays - 1);
-      const res = await fetch(`/api/asteroids?start_date=${startDate}&end_date=${endDate}`);
+      const res = await apiFetch(`/api/asteroids?start_date=${startDate}&end_date=${endDate}`);
       if (res.ok) {
         const data = await res.json();
         const list: AsteroidNeoObject[] = (data.asteroids || []).slice().sort(
@@ -89,6 +93,15 @@ function TrackerShell() {
         });
       }
     } catch (err) {
+      if (err instanceof OfflineApiError) {
+        setOfflineNotice(
+          err.code === "OFFLINE"
+            ? "Offline — NASA JPL NeoWs feed requires an active internet connection."
+            : "NASA NeoWs remote API endpoint is not configured for offline mobile builds.",
+        );
+      } else {
+        setOfflineNotice("Unable to reach NASA JPL NeoWs right now.");
+      }
       console.error("Failed to load asteroids:", err);
     } finally {
       setIsLoading(false);
@@ -107,12 +120,35 @@ function TrackerShell() {
     };
   }, [selectedDate, scanRange, fetchAsteroids]);
 
-  // Collapse catalog by default on narrow viewports so 3D radar stays unobstructed
+  // Collapse catalog (and scale ruler on short landscape phones) so 3D radar stays unobstructed
   useEffect(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 1024) {
-      queueMicrotask(() => setIsCatalogOpen(false));
-    }
+    if (typeof window === "undefined") return;
+    queueMicrotask(() => {
+      if (window.innerWidth < 1024 || isCapacitorNative()) {
+        setIsCatalogOpen(false);
+      }
+      if (window.innerHeight <= 480 || isCapacitorNative()) {
+        setShowScaleBar(false);
+      }
+    });
   }, []);
+
+  // Android hardware Back button closes inspector modal or catalog drawer cleanly
+  useEffect(() => {
+    const onNativeBack = (e: Event) => {
+      if (isInspectorOpen) {
+        e.preventDefault();
+        setIsInspectorOpen(false);
+        return;
+      }
+      if (isCatalogOpen && (typeof window === "undefined" || window.innerWidth < 1024 || isCapacitorNative())) {
+        e.preventDefault();
+        setIsCatalogOpen(false);
+      }
+    };
+    window.addEventListener("cakrapala:back", onNativeBack);
+    return () => window.removeEventListener("cakrapala:back", onNativeBack);
+  }, [isInspectorOpen, isCatalogOpen]);
 
   // Keyboard shortcuts: Up/Down cycle target, I inspect, S scale ruler, Esc close modal
   useEffect(() => {
@@ -180,7 +216,7 @@ function TrackerShell() {
       </div>
 
       {/* ── Compact Unified Top Header Bar (Corner-Pinned Glass Capsules) ─── */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-2 pt-2 sm:px-2.5 sm:pt-2.5">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-safe pt-safe sm:px-2.5 sm:pt-2.5">
         <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
           {/* Top-Left Corner: Ultra-Compact Unified Back + Brand Capsule */}
           <div className="flex h-8 shrink-0 items-center rounded-full border border-white/[0.10] bg-[#030714]/72 p-0.5 pr-3 backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
@@ -354,11 +390,27 @@ function TrackerShell() {
         </div>
       </header>
 
+      {/* ── Clean Offline / API Status Notice (Only when NASA NeoWs Unreachable) ── */}
+      {offlineNotice && !isLoading && (
+        <div className="pointer-events-auto fixed top-14 left-1/2 z-30 w-[min(92vw,440px)] -translate-x-1/2">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-[#040916]/90 px-3.5 py-2 font-mono text-[10.5px] text-amber-100 shadow-2xl backdrop-blur-xl">
+            <span className="leading-snug">{offlineNotice}</span>
+            <button
+              type="button"
+              onClick={() => fetchAsteroids(selectedDate, scanRange)}
+              className="shrink-0 cursor-pointer rounded-full border border-amber-300/35 bg-amber-400/15 px-2.5 py-1 text-[9.5px] font-semibold text-amber-200 hover:bg-amber-400/25"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ── Bottom-Left Floating Target Summary + Logarithmic Scale Ruler ─── */}
       {showScaleBar && (
         <div
-          className={`pointer-events-none fixed bottom-3 left-3 z-30 transition-all duration-200 ${
-            isCatalogOpen ? "right-3 lg:right-[360px]" : "right-3"
+          className={`pointer-events-none fixed bottom-0 left-0 z-30 px-safe pb-safe transition-all duration-200 ${
+            isCatalogOpen ? "right-0 lg:right-[360px]" : "right-0"
           }`}
         >
           <div className="pointer-events-auto max-w-[660px]">
@@ -374,7 +426,7 @@ function TrackerShell() {
 
       {/* Quick Inspect Pill when Scale Bar is hidden & an asteroid is selected */}
       {!showScaleBar && selectedAsteroid && (
-        <div className="fixed bottom-3 left-3 z-30">
+        <div className="fixed bottom-0 left-0 z-30 px-safe pb-safe">
           <button
             type="button"
             onClick={() => setIsInspectorOpen(true)}

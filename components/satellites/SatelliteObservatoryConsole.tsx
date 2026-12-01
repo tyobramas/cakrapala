@@ -16,9 +16,13 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
+import { ObservatoryTelescopeIcon } from "@/components/mobile/BumantaraSpaceIcons";
 import * as satellite from "satellite.js";
-import type { RealISSPayload } from "@/app/api/iss/route";
+import type { RealISSPayload } from "@/lib/satellites/issTypes";
 import { SATELLITE_CATALOG, type SatelliteInfo } from "@/lib/satellites/satelliteCatalog";
+import { apiFetch } from "@/lib/mobile/apiClient";
+import { getCurrentPositionCrossPlatform } from "@/lib/mobile/nativeBridge";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 import { CURRENT_ISS_CREW } from "@/lib/iss/issService";
 import {
   propagateSatelliteLive,
@@ -70,6 +74,8 @@ interface ObserverCoords {
   label: string;
   isGps: boolean;
 }
+
+const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 
 const DEFAULT_OBSERVER: ObserverCoords = {
   lat: 40.7128,
@@ -141,7 +147,7 @@ export default function SatelliteObservatoryConsole() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     queueMicrotask(() => {
-      if (window.innerWidth < 1024) {
+      if (window.innerWidth < 1024 || isCapacitorNative()) {
         setIsRightOpen(false);
         setIsFleetOpen(false);
       }
@@ -152,13 +158,29 @@ export default function SatelliteObservatoryConsole() {
     });
   }, []);
 
-  // 1. Auto-detect user GPS location on mount (fallback: New York)
+  // Android hardware Back button closes open drawers first before leaving Satellites
+  useEffect(() => {
+    const onNativeBack = (e: Event) => {
+      if (isRightOpen && (typeof window === "undefined" || window.innerWidth < 1024 || isCapacitorNative())) {
+        e.preventDefault();
+        setIsRightOpen(false);
+        return;
+      }
+      if (isFleetOpen && (typeof window === "undefined" || window.innerWidth < 1024 || isCapacitorNative())) {
+        e.preventDefault();
+        setIsFleetOpen(false);
+      }
+    };
+    window.addEventListener("cakrapala:back", onNativeBack);
+    return () => window.removeEventListener("cakrapala:back", onNativeBack);
+  }, [isRightOpen, isFleetOpen]);
+
+  // 1. Auto-detect user GPS location on mount (Capacitor native + browser fallback -> New York)
   const requestGps = useCallback(() => {
-    if (typeof navigator === "undefined" || !("geolocation" in navigator)) return;
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = Math.round(pos.coords.latitude * 10000) / 10000;
-        const lon = Math.round(pos.coords.longitude * 10000) / 10000;
+    void getCurrentPositionCrossPlatform({ timeoutMs: 8000, maximumAgeMs: 180000 })
+      .then(async (coords) => {
+        const lat = Math.round(coords.latitude * 10000) / 10000;
+        const lon = Math.round(coords.longitude * 10000) / 10000;
         setObserver({ lat, lon, label: "My Location", isGps: true });
         try {
           const res = await fetch(
@@ -174,14 +196,12 @@ export default function SatelliteObservatoryConsole() {
             setObserver({ lat, lon, label: name, isGps: true });
           }
         } catch {
-          // Keep GPS coordinates with "My Location"
+          // Keep GPS coordinates with "My Location" offline
         }
-      },
-      () => {
+      })
+      .catch(() => {
         // Keep New York default
-      },
-      { enableHighAccuracy: false, timeout: 6000, maximumAge: 300000 },
-    );
+      });
   }, []);
 
   useEffect(() => {
@@ -208,7 +228,7 @@ export default function SatelliteObservatoryConsole() {
 
     const loadLiveTle = async () => {
       try {
-        const res = await fetch(`/api/iss?id=${craft.id}`, { cache: "no-store" });
+        const res = await apiFetch(`/api/iss?id=${craft.id}`, { cache: "no-store" });
         if (!res.ok || !active) return;
         const data: RealISSPayload = await res.json();
         if (active && data.tle?.line1 && data.tle?.line2) {
@@ -339,7 +359,7 @@ export default function SatelliteObservatoryConsole() {
       </div>
 
       {/* ── 1. Compact Corner-Pinned Top Header Bar ───────────────────────── */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-2 pt-2 sm:px-2.5 sm:pt-2.5">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-safe pt-safe sm:px-2.5 sm:pt-2.5">
         <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
           {/* Top-Left Corner: Ultra-Compact Unified Back + Brand Capsule */}
           <div className="flex h-8 shrink-0 items-center rounded-full border border-white/[0.10] bg-[#030714]/72 p-0.5 pr-3 backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
@@ -355,14 +375,24 @@ export default function SatelliteObservatoryConsole() {
             <span className="mx-1 h-3.5 w-px bg-white/[0.12]" />
 
             <div className="flex items-center gap-1.5 pl-1">
-              <Image
-                src="/cakrapala1.png"
-                alt="Cakrapala"
-                width={18}
-                height={18}
-                className="h-[18px] w-[18px] rounded-full object-contain opacity-95"
-              />
-              <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-medium tracking-[0.18em] text-white/95">
+              {IS_MOBILE_BUILD || isCapacitorNative() ? (
+                <Image
+                  src="/bumantara-icon.jpg"
+                  alt="Bumantara"
+                  width={20}
+                  height={20}
+                  className="h-5 w-5 rounded-full object-cover ring-1 ring-[#e8c682]/45"
+                />
+              ) : (
+                <Image
+                  src="/cakrapala1.png"
+                  alt="Cakrapala"
+                  width={18}
+                  height={18}
+                  className="h-[18px] w-[18px] rounded-full object-contain opacity-95"
+                />
+              )}
+              <span className="font-[family-name:var(--font-orbitron)] text-[10.5px] font-medium tracking-[0.18em] text-white/95 lg:text-[10px]">
                 SATELLITES
               </span>
             </div>
@@ -543,7 +573,7 @@ export default function SatelliteObservatoryConsole() {
 
       {/* ── 3. Bottom-Center Compact SGP4 Time Scrubber Pill ──────────────── */}
       <div
-        className={`pointer-events-none fixed bottom-3 left-1/2 z-30 -translate-x-1/2 transition-all duration-200 ${
+        className={`pointer-events-none fixed bottom-0 left-1/2 z-30 -translate-x-1/2 pb-safe transition-all duration-200 ${
           isRightOpen ? "lg:-translate-x-[calc(50%+120px)]" : ""
         }`}
       >
@@ -740,6 +770,13 @@ export default function SatelliteObservatoryConsole() {
                       </span>
                     </div>
                   </div>
+                  <Link
+                    href={`/sky?target=sat_${currentCraft.noradId}`}
+                    className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/14 font-mono text-[10px] font-semibold tracking-wider text-sky-100 uppercase transition-colors hover:bg-sky-400/24 active:scale-[0.98]"
+                  >
+                    <ObservatoryTelescopeIcon className="h-3.5 w-3.5 text-sky-300" />
+                    <span>Track in Sky Map</span>
+                  </Link>
                 </div>
 
                 {/* Live Keplerian Elements from Active TLE */}
