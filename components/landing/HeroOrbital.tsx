@@ -12,7 +12,6 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import dynamic from "next/dynamic";
 import { ArrowUpRight } from "lucide-react";
 import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
@@ -94,7 +93,7 @@ export default function HeroOrbital() {
       />
 
       {/* ── Editorial Centerpiece Typography & Bumantara Mobile Launch Showcase ────── */}
-      <div className="pointer-events-none absolute inset-x-0 top-[10.5vh] z-20 flex flex-col items-center px-6 text-center sm:top-[12vh] lg:top-[12.5vh]">
+      <div className="pointer-events-none absolute inset-x-0 top-[15.5vh] z-20 flex flex-col items-center px-6 text-center sm:top-[17vh] lg:top-[18vh]">
         <div className="relative flex w-full max-w-4xl flex-col items-center">
           {/* Seamless feathered liquid-glass veil: softens bright Milky Way stars strictly behind text with zero boxy border */}
           <div
@@ -110,33 +109,8 @@ export default function HeroOrbital() {
             }}
           />
 
-          {/* Prominent Bumantara Emblem Medallion */}
-          <div className="relative flex items-center justify-center">
-            <div className="h-12 w-12 overflow-hidden rounded-full border border-[#e8c682]/55 bg-[#02040a] shadow-[0_0_28px_rgba(232,198,130,0.34),0_8px_24px_rgba(0,0,0,0.65)] sm:h-14 sm:w-14">
-              <Image
-                src="/bumantara-icon.jpg"
-                alt="Bumantara Logo"
-                width={64}
-                height={64}
-                className="h-full w-full object-cover"
-                priority
-              />
-            </div>
-          </div>
-
-          {/* Sheer Brand & Observatory Eyebrow Pill */}
-          <div className="mt-3 inline-flex items-center gap-2.5 rounded-full border border-[#e8c682]/28 bg-[#020614]/45 px-4 py-1 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.14)]">
-            <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-medium tracking-[0.28em] text-[#f4ddb0] uppercase">
-              BUMANTARA
-            </span>
-            <span className="h-2.5 w-px bg-white/15" />
-            <p className="font-mono text-[9.5px] font-medium tracking-[0.22em] text-sky-100/85 uppercase">
-              Deep Space Observatory
-            </p>
-          </div>
-
           {/* Primary Display Headline — Fauna geometric display */}
-          <h1 className="mt-4 font-[family-name:var(--font-orbitron)] text-2xl font-normal tracking-[0.18em] text-white [text-shadow:0_2px_18px_rgba(0,0,0,0.95),0_4px_42px_rgba(1,4,14,0.92)] sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
+          <h1 className="font-[family-name:var(--font-orbitron)] text-2xl font-normal tracking-[0.18em] text-white [text-shadow:0_2px_18px_rgba(0,0,0,0.95),0_4px_42px_rgba(1,4,14,0.92)] sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
             THE UNIVERSE IN REAL TIME
           </h1>
 
