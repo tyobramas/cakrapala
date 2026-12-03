@@ -1,24 +1,30 @@
 /**
- * SolarSystemVr — Native Babylon.js WebXR Experience for the 3D Solar System Orrery.
+ * SolarSystemVr — Native Interactive Babylon.js WebXR Experience for the 3D Solar System Orrery.
  *
  * Designed for Meta Quest 2 / 3 / 3S / Pro & WebXR headsets:
- *  - Lazily created ONLY when the user enters VR (zero overhead on desktop/mobile).
- *  - Enables stereoscopic WebXR (`immersive-vr`), dual controller laser pointers,
- *    optional Quest Hand Tracking, and smooth 6DoF thumbstick cosmic flight.
- *  - Mounts a floating 3D Spatial Observatory Control Deck (`AdvancedDynamicTexture.CreateForMesh`)
- *    styled in Quiet Prestige Smoked Obsidian & Champagne Gold for planet fly-to,
- *    time warp, layer toggles, live VSOP87 telemetry, and clean VR exit.
+ *  - Lazily initialized ONLY when entering VR (zero overhead on desktop/mobile).
+ *  - Direct 3D WebXR laser pointer picking & hover reticle ring on every 3D planet & Sun.
+ *  - Dedicated Floating 3D Holographic Planet Information Window (`AdvancedDynamicTexture.CreateForMesh`)
+ *    with 6 interactive tabs (`INFO`, `ORBIT`, `PHYSICS`, `ATMO`, `MOONS`, `PROBES`),
+ *    live VSOP87 telemetry, `FLY HERE`, and `CLOSE` buttons — identical richness to 2D inspector!
+ *  - Floating 3D Spatial Observatory Control Deck with body quick-jump, Closer/Farther zoom,
+ *    time warp presets, layer toggles, controller haptic pulses, Hand Tracking, and 6DoF flight.
  */
 
 import {
+  Color3,
   Mesh,
   MeshBuilder,
   Observer,
+  PointerEventTypes,
+  PointerInfo,
   Quaternion,
   Scene,
+  StandardMaterial,
   Vector3,
   WebXRDefaultExperience,
   WebXRFeatureName,
+  WebXRInputSource,
   WebXRState,
 } from "@babylonjs/core";
 import {
@@ -30,6 +36,7 @@ import {
   TextBlock,
 } from "@babylonjs/gui";
 import { PLANET_DATA } from "@/lib/astronomy/planetData";
+import { DETAILED_PLANET_DATA } from "@/lib/astronomy/planetDetailedData";
 import {
   SOLAR_TIME_PRESETS,
   type LivePlanetTelemetry,
@@ -69,18 +76,26 @@ export interface SolarSystemVrHandle {
   dispose: () => void;
 }
 
+type InfoTabId = "overview" | "orbit" | "physics" | "atmosphere" | "moons" | "missions";
+
+const INFO_TABS: { id: InfoTabId; label: string }[] = [
+  { id: "overview", label: "INFO" },
+  { id: "orbit", label: "ORBIT" },
+  { id: "physics", label: "PHYS" },
+  { id: "atmosphere", label: "ATMO" },
+  { id: "moons", label: "MOONS" },
+  { id: "missions", label: "PROBES" },
+];
+
 const VR_OVERVIEW_POSITION = new Vector3(0, 34, -84);
 const VR_OVERVIEW_LOOK = new Vector3(0, 0, 0);
 
-const OBSIDIAN_BG = "#040812EE";
-const GOLD_ACCENT = "#E8C682";
+const OBSIDIAN_BG = "#040812F0";
 const GOLD_SOFT = "#F6E4BC";
-const CHIP_BG = "#0B1322DD";
-const CHIP_ACTIVE_BG = "#3E3019EE";
-const EMERALD_BG = "#103527EE";
-const EMERALD_BORDER = "#34D399";
-const ROSE_BG = "#3A1420EE";
-const ROSE_BORDER = "#FB7185";
+const CHIP_BG = "#0B1322E6";
+const CHIP_ACTIVE_BG = "#46351AF2";
+const EMERALD_BG = "#103527F0";
+const ROSE_BG = "#3E1422F0";
 
 function makeSpatialButton(
   name: string,
@@ -88,6 +103,7 @@ function makeSpatialButton(
   widthPx: number,
   heightPx: number,
   onClick: () => void,
+  onHover?: () => void,
 ): Button {
   const btn = Button.CreateSimpleButton(name, text);
   btn.width = `${widthPx}px`;
@@ -101,9 +117,9 @@ function makeSpatialButton(
   btn.paddingLeft = "4px";
   btn.paddingRight = "4px";
   btn.onPointerEnterObservable.add(() => {
-    btn.alpha = 1;
-    btn.scaleX = 1.03;
-    btn.scaleY = 1.03;
+    btn.scaleX = 1.04;
+    btn.scaleY = 1.04;
+    onHover?.();
   });
   btn.onPointerOutObservable.add(() => {
     btn.scaleX = 1;
@@ -140,9 +156,17 @@ export function createSolarSystemVrController(
   let presenting = false;
   let panelMesh: Mesh | null = null;
   let panelTexture: AdvancedDynamicTexture | null = null;
+  let infoMesh: Mesh | null = null;
+  let infoTexture: AdvancedDynamicTexture | null = null;
+  let hoverRingMesh: Mesh | null = null;
   let panelVisible = true;
+  let infoTab: InfoTabId = "overview";
+  let hoveredPlanetId: PlanetId | null = null;
   let beforeRenderObs: Observer<Scene> | null = null;
+  let xrPointerObs: Observer<PointerInfo> | null = null;
   let disposed = false;
+
+  const activeControllers = new Set<WebXRInputSource>();
 
   // Spatial deck live widgets
   let titleText: TextBlock | null = null;
@@ -154,6 +178,13 @@ export function createSolarSystemVrController(
   let cometsBtn: Button | null = null;
   const speedButtons = new Map<SolarTimePresetId, Button>();
   const bodyButtons = new Map<string, Button>();
+
+  // Floating 3D Planet Info Window widgets
+  let infoTitleText: TextBlock | null = null;
+  let infoClassText: TextBlock | null = null;
+  let infoBodyText: TextBlock | null = null;
+  let infoStatsText: TextBlock | null = null;
+  const infoTabButtons = new Map<InfoTabId, Button>();
 
   // Flight input axes updated from Quest thumbsticks
   const leftStick = { x: 0, y: 0 };
@@ -170,50 +201,153 @@ export function createSolarSystemVrController(
     telemetry: null,
   };
 
+  const pulseControllers = (intensity = 0.28, durationMs = 28) => {
+    for (const ctrl of activeControllers) {
+      const pulse = (
+        ctrl.motionController as unknown as {
+          pulse?: (val: number, dur: number) => Promise<boolean>;
+        }
+      )?.pulse;
+      if (typeof pulse === "function") {
+        void pulse.call(ctrl.motionController, intensity, durationMs).catch(() => {});
+      }
+    }
+  };
+
+  const renderInfoWindowContent = (state: SolarVrStateSnapshot) => {
+    if (!infoMesh) return;
+    const pid = state.selectedPlanetId;
+    if (!presenting || !pid) {
+      infoMesh.setEnabled(false);
+      return;
+    }
+
+    const planet = DETAILED_PLANET_DATA[pid];
+    if (!planet) {
+      infoMesh.setEnabled(false);
+      return;
+    }
+
+    infoMesh.setEnabled(true);
+    if (infoTitleText) infoTitleText.text = planet.name.toUpperCase();
+    if (infoClassText) infoClassText.text = planet.classification.toUpperCase();
+
+    infoTabButtons.forEach((btn, id) => {
+      setButtonStyle(btn, id === infoTab ? "gold" : "idle");
+    });
+
+    const live = state.telemetry;
+    let headline = "";
+    let details = "";
+
+    if (infoTab === "overview") {
+      headline = [
+        `DISTANCE   ${live ? `${live.distanceAU.toFixed(4)} AU` : planet.orbitalStats.semiMajorAxisAU}`,
+        `VELOCITY   ${live ? `${live.velocityKmS.toFixed(2)} km/s` : planet.orbitalStats.orbitalSpeedKmS}`,
+        `RADIUS     ${planet.physicalStats.meanRadiusKm}   ·   TEMP  ${planet.physicalStats.avgTempC}`,
+      ].join("\n");
+      details = planet.overview;
+    } else if (infoTab === "orbit") {
+      headline = [
+        `LIVE r(t)  ${live ? `${live.distanceAU.toFixed(5)} AU` : planet.orbitalStats.semiMajorAxisAU}`,
+        `LIVE v(t)  ${live ? `${live.velocityKmS.toFixed(3)} km/s` : planet.orbitalStats.orbitalSpeedKmS}`,
+        live
+          ? `ECLIPTIC   ${live.eclipticLonDeg.toFixed(2)}° LON  /  ${live.eclipticLatDeg >= 0 ? "+" : ""}${live.eclipticLatDeg.toFixed(2)}° LAT`
+          : `INCLINATION  ${planet.orbitalStats.inclinationDeg}`,
+      ].join("\n");
+      details = [
+        `Semi-Major Axis : ${planet.orbitalStats.semiMajorAxisAU} (${planet.orbitalStats.semiMajorAxisKm})`,
+        `Orbital Period  : ${planet.orbitalStats.orbitalPeriod}`,
+        `Mean Velocity   : ${planet.orbitalStats.orbitalSpeedKmS}`,
+        `Inclination     : ${planet.orbitalStats.inclinationDeg}`,
+      ].join("\n");
+    } else if (infoTab === "physics") {
+      headline = [
+        `MASS       ${planet.physicalStats.massKg}`,
+        `GRAVITY    ${planet.physicalStats.surfaceGravity}`,
+        `ESCAPE V   ${planet.physicalStats.escapeVelocity}`,
+      ].join("\n");
+      details = [
+        `Mean Radius  : ${planet.physicalStats.meanRadiusKm}`,
+        `Axial Tilt   : ${planet.physicalStats.axialTilt}`,
+        `Mean Temp    : ${planet.physicalStats.avgTempC}`,
+      ].join("\n");
+    } else if (infoTab === "atmosphere") {
+      headline = `SURFACE PRESSURE   ${planet.atmosphere.pressureBar}`;
+      const compLines = planet.atmosphere.components
+        .slice(0, 5)
+        .map((c) => `• ${c.name}: ${c.percent}`)
+        .join("\n");
+      details = `${compLines}\n\n${planet.atmosphere.notes}`;
+    } else if (infoTab === "moons") {
+      headline = `KNOWN NATURAL SATELLITES   ${planet.moons.count}`;
+      details =
+        planet.moons.moonsList.length > 0
+          ? planet.moons.moonsList
+              .slice(0, 6)
+              .map((m) => `• ${m.name}  (Ø ${m.diameterKm} · ${m.orbitalPeriodDays})`)
+              .join("\n")
+          : "No natural satellites in orbit around this world.";
+    } else {
+      headline = `SPACECRAFT EXPLORATION (${planet.missions.length} MISSIONS)`;
+      details = planet.missions
+        .slice(0, 4)
+        .map((m) => `• ${m.name} (${m.agency} · ${m.year})\n  ${m.achievement}`)
+        .join("\n");
+    }
+
+    if (infoStatsText) infoStatsText.text = headline;
+    if (infoBodyText) infoBodyText.text = details;
+  };
+
   const applyPanelState = (state: SolarVrStateSnapshot) => {
     lastState = state;
-    if (!panelTexture) return;
-
-    if (titleText) {
-      titleText.text = state.selectedPlanetId
-        ? `TARGET · ${state.selectedPlanetId.toUpperCase()}`
-        : "BUMANTARA · HELIOCENTRIC VR";
-    }
-    if (telemetryText) {
-      telemetryText.text = state.telemetry
-        ? `${state.telemetry.distanceAU.toFixed(3)} AU  ·  ${state.telemetry.velocityKmS.toFixed(2)} km/s`
-        : "VSOP87 · J2000 Ecliptic · Thumbsticks to Fly";
-    }
-    if (epochText) {
-      epochText.text = state.simDateStr || "LIVE UTC";
-    }
-    if (pauseBtn) {
-      if (pauseBtn.textBlock) {
-        pauseBtn.textBlock.text = state.isPaused ? "▶ RESUME" : "❚❚ PAUSE";
+    if (panelTexture) {
+      if (titleText) {
+        titleText.text = hoveredPlanetId
+          ? `LASER TARGET · ${hoveredPlanetId.toUpperCase()}  (PULL TRIGGER)`
+          : state.selectedPlanetId
+            ? `INSPECTING · ${state.selectedPlanetId.toUpperCase()}`
+            : "BUMANTARA · HELIOCENTRIC VR";
       }
-      setButtonStyle(pauseBtn, state.isPaused ? "gold" : "idle");
+      if (telemetryText) {
+        telemetryText.text = state.telemetry
+          ? `${state.telemetry.distanceAU.toFixed(3)} AU  ·  ${state.telemetry.velocityKmS.toFixed(2)} km/s`
+          : "Point laser at any planet + Trigger to open 3D Info Window";
+      }
+      if (epochText) {
+        epochText.text = state.simDateStr || "LIVE UTC";
+      }
+      if (pauseBtn) {
+        if (pauseBtn.textBlock) {
+          pauseBtn.textBlock.text = state.isPaused ? "▶ RESUME" : "❚❚ PAUSE";
+        }
+        setButtonStyle(pauseBtn, state.isPaused ? "gold" : "idle");
+      }
+      if (orbitsBtn) setButtonStyle(orbitsBtn, state.showOrbits ? "gold" : "idle");
+      if (labelsBtn) setButtonStyle(labelsBtn, state.showLabels ? "gold" : "idle");
+      if (cometsBtn) setButtonStyle(cometsBtn, state.showComets ? "gold" : "idle");
+
+      speedButtons.forEach((btn, id) => {
+        setButtonStyle(
+          btn,
+          id === state.timePresetId
+            ? id === "live"
+              ? "emerald"
+              : "gold"
+            : "idle",
+        );
+      });
+
+      bodyButtons.forEach((btn, key) => {
+        const isSelected =
+          (key === "overview" && state.selectedPlanetId === null) ||
+          key === state.selectedPlanetId;
+        setButtonStyle(btn, isSelected ? "gold" : "idle");
+      });
     }
-    if (orbitsBtn) setButtonStyle(orbitsBtn, state.showOrbits ? "gold" : "idle");
-    if (labelsBtn) setButtonStyle(labelsBtn, state.showLabels ? "gold" : "idle");
-    if (cometsBtn) setButtonStyle(cometsBtn, state.showComets ? "gold" : "idle");
 
-    speedButtons.forEach((btn, id) => {
-      setButtonStyle(
-        btn,
-        id === state.timePresetId
-          ? id === "live"
-            ? "emerald"
-            : "gold"
-          : "idle",
-      );
-    });
-
-    bodyButtons.forEach((btn, key) => {
-      const isSelected =
-        (key === "overview" && state.selectedPlanetId === null) ||
-        key === state.selectedPlanetId;
-      setButtonStyle(btn, isSelected ? "gold" : "idle");
-    });
+    renderInfoWindowContent(state);
   };
 
   const placeVrRig = (pos: Vector3, lookAtTarget: Vector3) => {
@@ -234,10 +368,10 @@ export function createSolarSystemVrController(
     const pose = callbacks.getBodyWorldPose(id);
     if (!pose) return;
     const dist = Math.max(4.5, pose.radius * 3.8);
-    // Offset slightly sunward-diagonal & elevated so planet fills view comfortably without nausea
-    const radialOut = pose.position.length() > 0.1
-      ? pose.position.normalizeToNew()
-      : new Vector3(0, 0, -1);
+    const radialOut =
+      pose.position.length() > 0.1
+        ? pose.position.normalizeToNew()
+        : new Vector3(0, 0, -1);
     const side = Vector3.Cross(Vector3.Up(), radialOut).normalize();
     const camPos = pose.position
       .add(side.scale(dist * 0.72))
@@ -246,21 +380,211 @@ export function createSolarSystemVrController(
     placeVrRig(camPos, pose.position);
   };
 
+  const nudgeZoomAlongGaze = (stepFactor: number) => {
+    const xrCam = xrHelper?.baseExperience?.camera;
+    if (!xrCam || !presenting) return;
+    const forward = xrCam.getForwardRay(1).direction;
+    const step = Math.max(3.5, Math.min(26, xrCam.position.length() * 0.22));
+    xrCam.position.addInPlace(forward.scale(step * stepFactor));
+  };
+
+  const buildHoverRing = () => {
+    if (hoverRingMesh) return;
+    const ring = MeshBuilder.CreateTorus(
+      "vr_planet_hover_ring",
+      { diameter: 2.6, thickness: 0.06, tessellation: 48 },
+      scene,
+    );
+    const mat = new StandardMaterial("vr_hover_ring_mat", scene);
+    mat.emissiveColor = new Color3(0.91, 0.78, 0.51);
+    mat.diffuseColor = Color3.Black();
+    mat.specularColor = Color3.Black();
+    mat.disableLighting = true;
+    mat.alpha = 0.88;
+    ring.material = mat;
+    ring.isPickable = false;
+    ring.setEnabled(false);
+    hoverRingMesh = ring;
+  };
+
+  const buildInfoWindow = () => {
+    if (infoMesh || !xrHelper?.baseExperience?.camera) return;
+
+    const plane = MeshBuilder.CreatePlane(
+      "vr_planet_info_window",
+      { width: 0.96, height: 0.92 },
+      scene,
+    );
+    plane.parent = xrHelper.baseExperience.camera;
+    plane.position = new Vector3(0.98, 0.04, 1.66);
+    plane.rotation = new Vector3(0.06, -0.34, 0);
+    plane.isPickable = true;
+    plane.renderingGroupId = 2;
+    plane.setEnabled(false);
+
+    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 960, 920, true);
+    infoMesh = plane;
+    infoTexture = adt;
+
+    const root = new Rectangle("vr_info_root");
+    root.width = "100%";
+    root.height = "100%";
+    root.cornerRadius = 32;
+    root.thickness = 3;
+    root.color = "#E8C68277";
+    root.background = OBSIDIAN_BG;
+    adt.addControl(root);
+
+    const stack = new StackPanel("vr_info_stack");
+    stack.isVertical = true;
+    stack.width = "92%";
+    stack.height = "92%";
+    stack.spacing = 14;
+    root.addControl(stack);
+
+    // Header Row: Planet Name + Fly Here + Close
+    const hdr = new StackPanel("vr_info_hdr");
+    hdr.isVertical = false;
+    hdr.height = "92px";
+    hdr.width = "100%";
+    stack.addControl(hdr);
+
+    const nameCol = new StackPanel("vr_info_name_col");
+    nameCol.isVertical = true;
+    nameCol.width = "500px";
+    hdr.addControl(nameCol);
+
+    infoTitleText = new TextBlock("vr_info_title", "PLANET");
+    infoTitleText.color = "#FFFFFF";
+    infoTitleText.fontSize = 38;
+    infoTitleText.fontFamily = "monospace";
+    infoTitleText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    infoTitleText.height = "48px";
+    nameCol.addControl(infoTitleText);
+
+    infoClassText = new TextBlock("vr_info_class", "CLASSIFICATION");
+    infoClassText.color = GOLD_SOFT;
+    infoClassText.fontSize = 20;
+    infoClassText.fontFamily = "monospace";
+    infoClassText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    infoClassText.height = "32px";
+    nameCol.addControl(infoClassText);
+
+    const flyBtn = makeSpatialButton(
+      "vr_info_fly",
+      "FLY HERE",
+      200,
+      64,
+      () => {
+        pulseControllers(0.35, 35);
+        focusBody(lastState.selectedPlanetId);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    setButtonStyle(flyBtn, "gold");
+    hdr.addControl(flyBtn);
+
+    const closeBtn = makeSpatialButton(
+      "vr_info_close",
+      "✕",
+      88,
+      64,
+      () => {
+        pulseControllers(0.25, 25);
+        callbacks.onSelectBody(null);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    setButtonStyle(closeBtn, "rose");
+    hdr.addControl(closeBtn);
+
+    // 6 Interactive Tabs
+    const tabRow = new StackPanel("vr_info_tabs");
+    tabRow.isVertical = false;
+    tabRow.height = "62px";
+    tabRow.width = "100%";
+    tabRow.spacing = 8;
+    stack.addControl(tabRow);
+
+    for (const tab of INFO_TABS) {
+      const tb = makeSpatialButton(
+        `vr_tab_${tab.id}`,
+        tab.label,
+        136,
+        56,
+        () => {
+          pulseControllers(0.25, 24);
+          infoTab = tab.id;
+          renderInfoWindowContent(lastState);
+        },
+        () => pulseControllers(0.1, 14),
+      );
+      tb.fontSize = 18;
+      infoTabButtons.set(tab.id, tb);
+      tabRow.addControl(tb);
+    }
+
+    // Key Telemetry Card
+    const statsCard = new Rectangle("vr_info_stats_card");
+    statsCard.width = "100%";
+    statsCard.height = "175px";
+    statsCard.cornerRadius = 18;
+    statsCard.thickness = 2;
+    statsCard.color = "#E8C68244";
+    statsCard.background = "#0D1729DD";
+    stack.addControl(statsCard);
+
+    infoStatsText = new TextBlock("vr_info_stats_text", "");
+    infoStatsText.color = GOLD_SOFT;
+    infoStatsText.fontSize = 23;
+    infoStatsText.fontFamily = "monospace";
+    infoStatsText.textWrapping = true;
+    infoStatsText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    infoStatsText.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+    infoStatsText.paddingLeft = "22px";
+    infoStatsText.paddingRight = "22px";
+    infoStatsText.lineSpacing = "8px";
+    statsCard.addControl(infoStatsText);
+
+    // Main Detail Content Box
+    const bodyCard = new Rectangle("vr_info_body_card");
+    bodyCard.width = "100%";
+    bodyCard.height = "460px";
+    bodyCard.cornerRadius = 18;
+    bodyCard.thickness = 1;
+    bodyCard.color = "#FFFFFF20";
+    bodyCard.background = "#060B16CC";
+    stack.addControl(bodyCard);
+
+    infoBodyText = new TextBlock("vr_info_body_text", "");
+    infoBodyText.color = "#E2E8F0";
+    infoBodyText.fontSize = 23;
+    infoBodyText.fontFamily = "sans-serif";
+    infoBodyText.textWrapping = true;
+    infoBodyText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    infoBodyText.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+    infoBodyText.paddingTop = "22px";
+    infoBodyText.paddingLeft = "24px";
+    infoBodyText.paddingRight = "24px";
+    infoBodyText.lineSpacing = "10px";
+    bodyCard.addControl(infoBodyText);
+  };
+
   const buildSpatialDeck = () => {
     if (panelMesh || !xrHelper?.baseExperience?.camera) return;
 
     const plane = MeshBuilder.CreatePlane(
       "vr_solar_spatial_deck",
-      { width: 1.56, height: 0.72 },
+      { width: 1.58, height: 0.74 },
       scene,
     );
     plane.parent = xrHelper.baseExperience.camera;
-    plane.position = new Vector3(0, -0.54, 1.72);
+    plane.position = new Vector3(0, -0.55, 1.72);
     plane.rotation = new Vector3(0.42, 0, 0);
     plane.isPickable = true;
     plane.renderingGroupId = 2;
 
-    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 1560, 720, true);
+    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 1580, 740, true);
     panelMesh = plane;
     panelTexture = adt;
 
@@ -289,7 +613,7 @@ export function createSolarSystemVrController(
 
     const titleCol = new StackPanel("vr_title_col");
     titleCol.isVertical = true;
-    titleCol.width = "960px";
+    titleCol.width = "980px";
     titleCol.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
     headerRow.addControl(titleCol);
 
@@ -303,7 +627,7 @@ export function createSolarSystemVrController(
 
     telemetryText = new TextBlock(
       "vr_telemetry_text",
-      "VSOP87 · J2000 Ecliptic · Thumbsticks to Fly",
+      "Point laser at any planet + Trigger to open 3D Info Window",
     );
     telemetryText.color = "#CBD5E1";
     telemetryText.fontSize = 21;
@@ -326,15 +650,21 @@ export function createSolarSystemVrController(
     epochText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
     rightHeader.addControl(epochText);
 
-    const exitBtn = makeSpatialButton("vr_exit_btn", "EXIT VR", 160, 62, () => {
-      void exitVr();
-    });
-    exitBtn.color = "#FECDD3";
-    exitBtn.background = ROSE_BG;
-    exitBtn.thickness = 2;
+    const exitBtn = makeSpatialButton(
+      "vr_exit_btn",
+      "EXIT VR",
+      160,
+      62,
+      () => {
+        pulseControllers(0.3, 30);
+        void exitVr();
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    setButtonStyle(exitBtn, "rose");
     rightHeader.addControl(exitBtn);
 
-    // Row 1: Celestial Bodies Fly-To Bar (Overview + Sun + 8 Planets)
+    // Row 1: Celestial Bodies Click-to-Inspect & Fly-To Bar
     const bodyRow = new StackPanel("vr_body_row");
     bodyRow.isVertical = false;
     bodyRow.height = "72px";
@@ -353,15 +683,24 @@ export function createSolarSystemVrController(
     ];
 
     for (const item of bodyItems) {
-      const b = makeSpatialButton(`vr_body_${item.key}`, item.label, 136, 64, () => {
-        if (item.id === null) {
-          callbacks.onResetOverview();
-          focusBody(null);
-        } else {
-          callbacks.onSelectBody(item.id);
-          focusBody(item.id);
-        }
-      });
+      const b = makeSpatialButton(
+        `vr_body_${item.key}`,
+        item.label,
+        138,
+        64,
+        () => {
+          pulseControllers(0.32, 32);
+          if (item.id === null) {
+            callbacks.onResetOverview();
+            focusBody(null);
+          } else {
+            infoTab = "overview";
+            callbacks.onSelectBody(item.id);
+            focusBody(item.id);
+          }
+        },
+        () => pulseControllers(0.1, 14),
+      );
       bodyButtons.set(item.key, b);
       bodyRow.addControl(b);
     }
@@ -374,9 +713,17 @@ export function createSolarSystemVrController(
     timeRow.spacing = 10;
     stack.addControl(timeRow);
 
-    pauseBtn = makeSpatialButton("vr_pause_btn", "❚❚ PAUSE", 210, 64, () => {
-      callbacks.onTogglePause();
-    });
+    pauseBtn = makeSpatialButton(
+      "vr_pause_btn",
+      "❚❚ PAUSE",
+      210,
+      64,
+      () => {
+        pulseControllers(0.28, 28);
+        callbacks.onTogglePause();
+      },
+      () => pulseControllers(0.1, 14),
+    );
     timeRow.addControl(pauseBtn);
 
     const vrSpeedPresets = SOLAR_TIME_PRESETS.slice(0, 6);
@@ -384,51 +731,116 @@ export function createSolarSystemVrController(
       const sb = makeSpatialButton(
         `vr_speed_${preset.id}`,
         preset.label.toUpperCase(),
-        196,
+        198,
         64,
         () => {
+          pulseControllers(0.28, 28);
           callbacks.onTimePresetChange(preset.id);
         },
+        () => pulseControllers(0.1, 14),
       );
       speedButtons.set(preset.id, sb);
       timeRow.addControl(sb);
     }
 
-    // Row 3: Layer Toggles + Hide Deck
+    // Row 3: Layer Toggles + Spatial Zoom + Hide Deck
     const layerRow = new StackPanel("vr_layer_row");
     layerRow.isVertical = false;
     layerRow.height = "72px";
     layerRow.width = "100%";
-    layerRow.spacing = 12;
+    layerRow.spacing = 10;
     stack.addControl(layerRow);
 
-    orbitsBtn = makeSpatialButton("vr_orbits_btn", "ORBITS", 260, 64, () => {
-      callbacks.onToggleOrbits();
-    });
-    labelsBtn = makeSpatialButton("vr_labels_btn", "LABELS", 260, 64, () => {
-      callbacks.onToggleLabels();
-    });
-    cometsBtn = makeSpatialButton("vr_comets_btn", "COMETS", 260, 64, () => {
-      callbacks.onToggleComets();
-    });
-    const recenterBtn = makeSpatialButton("vr_recenter_btn", "RESET VIEW", 280, 64, () => {
-      callbacks.onResetOverview();
-      focusBody(null);
-    });
-    const hideBtn = makeSpatialButton("vr_hide_btn", "HIDE DECK (B/Y)", 320, 64, () => {
-      panelVisible = false;
-      if (panelMesh) panelMesh.setEnabled(false);
-    });
+    orbitsBtn = makeSpatialButton(
+      "vr_orbits_btn",
+      "ORBITS",
+      200,
+      64,
+      () => {
+        pulseControllers(0.25, 25);
+        callbacks.onToggleOrbits();
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    labelsBtn = makeSpatialButton(
+      "vr_labels_btn",
+      "LABELS",
+      200,
+      64,
+      () => {
+        pulseControllers(0.25, 25);
+        callbacks.onToggleLabels();
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    cometsBtn = makeSpatialButton(
+      "vr_comets_btn",
+      "COMETS",
+      200,
+      64,
+      () => {
+        pulseControllers(0.25, 25);
+        callbacks.onToggleComets();
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    const zoomInBtn = makeSpatialButton(
+      "vr_zoom_in",
+      "+ CLOSER",
+      195,
+      64,
+      () => {
+        pulseControllers(0.22, 22);
+        nudgeZoomAlongGaze(1);
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    const zoomOutBtn = makeSpatialButton(
+      "vr_zoom_out",
+      "− FARTHER",
+      195,
+      64,
+      () => {
+        pulseControllers(0.22, 22);
+        nudgeZoomAlongGaze(-1);
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    const recenterBtn = makeSpatialButton(
+      "vr_recenter_btn",
+      "RESET",
+      175,
+      64,
+      () => {
+        pulseControllers(0.3, 30);
+        callbacks.onResetOverview();
+        focusBody(null);
+      },
+      () => pulseControllers(0.1, 14),
+    );
+    const hideBtn = makeSpatialButton(
+      "vr_hide_btn",
+      "HIDE (B/Y)",
+      220,
+      64,
+      () => {
+        pulseControllers(0.2, 20);
+        panelVisible = false;
+        if (panelMesh) panelMesh.setEnabled(false);
+      },
+      () => pulseControllers(0.1, 14),
+    );
     layerRow.addControl(orbitsBtn);
     layerRow.addControl(labelsBtn);
     layerRow.addControl(cometsBtn);
+    layerRow.addControl(zoomInBtn);
+    layerRow.addControl(zoomOutBtn);
     layerRow.addControl(recenterBtn);
     layerRow.addControl(hideBtn);
 
-    // Subtle footer hint
     const hint = new TextBlock(
       "vr_hint",
-      "POINT LASER AT ANY PLANET + TRIGGER TO INSPECT  ·  LEFT STICK: FLY  ·  RIGHT STICK: ELEVATION & TURN  ·  B/Y BUTTON: TOGGLE DECK",
+      "CLICK ANY 3D PLANET WITH LASER TO OPEN INFO WINDOW  ·  LEFT STICK: FLY  ·  RIGHT STICK: ELEVATION & TURN  ·  B/Y: TOGGLE DECK",
     );
     hint.color = "#94A3B8";
     hint.fontSize = 16;
@@ -436,17 +848,40 @@ export function createSolarSystemVrController(
     hint.height = "34px";
     stack.addControl(hint);
 
-    // Apply initial border hues
-    exitBtn.color = "#FECDD3";
-    void EMERALD_BORDER;
-    void ROSE_BORDER;
-    void GOLD_ACCENT;
-
     applyPanelState(lastState);
+  };
+
+  const attachXrPointerPicking = () => {
+    if (xrPointerObs) return;
+    xrPointerObs = scene.onPointerObservable.add((info) => {
+      if (!presenting) return;
+      const picked = info.pickInfo?.pickedMesh;
+      const meta = picked?.metadata as { planetId?: PlanetId; type?: string } | undefined;
+      const hitPlanetId: PlanetId | null =
+        meta?.planetId ?? (meta?.type === "sun" ? "sun" : null);
+
+      if (info.type === PointerEventTypes.POINTERMOVE) {
+        if (hitPlanetId !== hoveredPlanetId) {
+          hoveredPlanetId = hitPlanetId;
+          if (hitPlanetId) pulseControllers(0.14, 18);
+          applyPanelState(lastState);
+        }
+        return;
+      }
+
+      if (info.type === PointerEventTypes.POINTERDOWN && hitPlanetId) {
+        pulseControllers(0.4, 40);
+        infoTab = "overview";
+        callbacks.onSelectBody(hitPlanetId);
+        // Open Info Window immediately without forcing disorienting instant teleport (user can tap FLY HERE)
+        applyPanelState({ ...lastState, selectedPlanetId: hitPlanetId });
+      }
+    });
   };
 
   const attachControllerInputs = (xr: WebXRDefaultExperience) => {
     xr.input.onControllerAddedObservable.add((controller) => {
+      activeControllers.add(controller);
       controller.onMotionControllerInitObservable.add((motion) => {
         const handedness = motion.handedness;
         const stick = motion.getComponent("xr-standard-thumbstick");
@@ -464,7 +899,6 @@ export function createSolarSystemVrController(
           });
         }
 
-        // B / Y / Grip button toggles floating 3D Spatial Deck cleanly
         const toggleBtn =
           motion.getComponent("b-button") ||
           motion.getComponent("y-button") ||
@@ -472,12 +906,17 @@ export function createSolarSystemVrController(
         if (toggleBtn) {
           toggleBtn.onButtonStateChangedObservable.add((comp) => {
             if (comp.changes.pressed && comp.pressed && presenting) {
+              pulseControllers(0.2, 22);
               panelVisible = !panelVisible;
               if (panelMesh) panelMesh.setEnabled(panelVisible);
             }
           });
         }
       });
+    });
+
+    xr.input.onControllerRemovedObservable.add((controller) => {
+      activeControllers.delete(controller);
     });
   };
 
@@ -490,7 +929,6 @@ export function createSolarSystemVrController(
       optionalFeatures: true,
     });
 
-    // Enable optional Quest Hand Tracking without breaking controller-only headsets
     try {
       xr.baseExperience.featuresManager.enableFeature(
         WebXRFeatureName.HAND_TRACKING,
@@ -504,6 +942,8 @@ export function createSolarSystemVrController(
     }
 
     attachControllerInputs(xr);
+    attachXrPointerPicking();
+    buildHoverRing();
 
     xr.baseExperience.onStateChangedObservable.add((state) => {
       const isNowInVr = state === WebXRState.IN_XR;
@@ -512,24 +952,43 @@ export function createSolarSystemVrController(
 
       if (isNowInVr) {
         buildSpatialDeck();
+        buildInfoWindow();
         panelVisible = true;
         if (panelMesh) panelMesh.setEnabled(true);
         focusBody(lastState.selectedPlanetId);
         applyPanelState(lastState);
       } else {
+        hoveredPlanetId = null;
         leftStick.x = 0;
         leftStick.y = 0;
         rightStick.x = 0;
         rightStick.y = 0;
         if (panelMesh) panelMesh.setEnabled(false);
+        if (infoMesh) infoMesh.setEnabled(false);
+        if (hoverRingMesh) hoverRingMesh.setEnabled(false);
       }
     });
 
-    // Smooth 6DoF thumbstick cosmic flight while in VR
     beforeRenderObs = scene.onBeforeRenderObservable.add(() => {
       if (!presenting) return;
       const xrCam = xr.baseExperience.camera;
       const dt = Math.min(scene.getEngine().getDeltaTime() / 1000, 0.05);
+
+      // Update glowing 3D target ring around hovered or selected planet
+      if (hoverRingMesh) {
+        const ringBody = hoveredPlanetId ?? lastState.selectedPlanetId;
+        const pose = ringBody ? callbacks.getBodyWorldPose(ringBody) : null;
+        if (pose) {
+          hoverRingMesh.setEnabled(true);
+          hoverRingMesh.position.copyFrom(pose.position);
+          const scale = Math.max(0.8, pose.radius * 1.18);
+          hoverRingMesh.scaling.set(scale, scale, scale);
+          hoverRingMesh.lookAt(xrCam.position);
+        } else {
+          hoverRingMesh.setEnabled(false);
+        }
+      }
+
       if (dt <= 0) return;
 
       const distScale = Math.max(8, Math.min(60, xrCam.position.length() * 0.42));
@@ -585,6 +1044,17 @@ export function createSolarSystemVrController(
         scene.onBeforeRenderObservable.remove(beforeRenderObs);
         beforeRenderObs = null;
       }
+      if (xrPointerObs) {
+        scene.onPointerObservable.remove(xrPointerObs);
+        xrPointerObs = null;
+      }
+      activeControllers.clear();
+      hoverRingMesh?.dispose();
+      hoverRingMesh = null;
+      infoTexture?.dispose();
+      infoTexture = null;
+      infoMesh?.dispose();
+      infoMesh = null;
       panelTexture?.dispose();
       panelTexture = null;
       panelMesh?.dispose();

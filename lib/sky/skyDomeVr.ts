@@ -1,14 +1,15 @@
 /**
- * SkyDomeVr — Native Three.js WebXR 360° Planetarium Controller for Meta Quest / Oculus.
+ * SkyDomeVr — Native Interactive Three.js WebXR 360° Planetarium for Meta Quest / Oculus.
  *
  * Strictly zero overhead outside VR (`vrRoot.visible = false` when not presenting):
  *  - Stereoscopic `immersive-vr` WebXR via `renderer.xr.setSession(...)`.
- *  - Dual Quest Controller Laser Rays + optional Hand Tracking pinch selection.
- *  - Floating Smoked-Obsidian & Champagne-Gold 3D Spatial Control Deck below the horizon
- *    (toggle layers, time travel, warp, live, recenter deck, exit VR, inspect sky objects).
- *  - 3D Spatial Labels Layer (horizon compass N/NE/E/SE/S/SW/W/NW + Sun, Moon, Planets,
- *    and Constellation names rendered directly inside Three.js 3D space so both VR eyes
- *    see crisp floating typography).
+ *  - Dual Quest Controller Laser Rays + Hand Tracking + tactile haptic pulses.
+ *  - Live 3D Sky Targeting Reticle: hovering your laser over any Planet, Sun, Moon,
+ *    bright Star, or Constellation snaps a glowing Champagne-Gold 3D ring onto it.
+ *  - Dedicated Floating 3D Holographic Celestial Info Window: pulling Trigger on any
+ *    celestial body pops open a crisp floating spatial window with live Az/Alt, Magnitude,
+ *    Distance, Overview, Fun Fact, and interactive Close / Time Jump buttons.
+ *  - Floating 3D Spatial Control Deck below the horizon (layers, time travel, warp, live, exit VR).
  */
 
 import * as THREE from "three";
@@ -51,6 +52,19 @@ export interface SkyVrLabelItem {
   scale?: number;
 }
 
+export interface SkyVrPickedObject {
+  id: string;
+  name: string;
+  category: string;
+  azDeg: number;
+  altDeg: number;
+  magLabel: string;
+  distanceLabel: string;
+  statusLabel: string;
+  summary: string;
+  funFact?: string | null;
+}
+
 export interface SkyVrStateSnapshot {
   locationName: string;
   clockLabel: string;
@@ -70,22 +84,23 @@ export interface SkyVrStateSnapshot {
 }
 
 export interface SkyVrCallbacks {
-  onToggle: (key:
-    | "lines"
-    | "names"
-    | "art"
-    | "milkyway"
-    | "atmosphere"
-    | "ground"
-    | "bodies"
-    | "comets"
-    | "satellites",
+  onToggle: (
+    key:
+      | "lines"
+      | "names"
+      | "art"
+      | "milkyway"
+      | "atmosphere"
+      | "ground"
+      | "bodies"
+      | "comets"
+      | "satellites",
   ) => void;
   onStepHours: (deltaHours: number) => void;
   onCycleWarp: () => void;
   onJumpTonight: () => void;
   onJumpLive: () => void;
-  onPickRayDirection?: (azDeg: number, altDeg: number) => string | null;
+  onPickRayDirection?: (azDeg: number, altDeg: number) => SkyVrPickedObject | null;
   onVrStateChange: (inVr: boolean) => void;
 }
 
@@ -102,6 +117,51 @@ const PANEL_CANVAS_W = 1520;
 const PANEL_CANVAS_H = 680;
 const PANEL_WORLD_W = 1.56;
 const PANEL_WORLD_H = 0.70;
+
+const INFO_CANVAS_W = 1040;
+const INFO_CANVAS_H = 820;
+const INFO_WORLD_W = 1.12;
+const INFO_WORLD_H = 0.88;
+
+function compassBearing(azDeg: number): string {
+  const dirs = [
+    "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+    "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+  ];
+  return dirs[Math.round((((azDeg % 360) + 360) % 360) / 22.5) % 16];
+}
+
+function wrapCanvasLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let current = "";
+
+  for (const w of words) {
+    const test = current ? `${current} ${w}` : w;
+    if (ctx.measureText(test).width <= maxWidth) {
+      current = test;
+    } else {
+      if (current) lines.push(current);
+      current = w;
+      if (lines.length >= maxLines) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  if (lines.length === maxLines && words.length > 0) {
+    const last = lines[maxLines - 1];
+    if (!text.endsWith(last)) {
+      lines[maxLines - 1] = `${last.slice(0, Math.max(0, last.length - 1))}…`;
+    }
+  }
+  return lines;
+}
 
 function createTextSprite(
   text: string,
@@ -170,11 +230,15 @@ export function createSkyDomeVrController(
   let presenting = false;
   let panelVisible = true;
   let hoveredButtonId: string | null = null;
-  let inspectedLabel = "Point laser at sky + trigger to identify objects";
+  let hoveredInfoButtonId: string | null = null;
+  let hoveredSkyObj: SkyVrPickedObject | null = null;
+  let selectedSkyObj: SkyVrPickedObject | null = null;
   let lastGazeAz = 0;
   let lastGazeAlt = 15;
   let lastPanelRedrawMs = 0;
+  let lastHoverProbeMs = 0;
   let panelDirty = true;
+  let infoDirty = false;
   let disposed = false;
 
   let state: SkyVrStateSnapshot = {
@@ -195,11 +259,24 @@ export function createSkyDomeVrController(
     constellationLabels: [],
   };
 
-  // Master container hidden whenever NOT in VR -> 0 draw calls on desktop/mobile
   const vrRoot = new THREE.Group();
   vrRoot.name = "sky_vr_root";
   vrRoot.visible = false;
   scene.add(vrRoot);
+
+  // Subtle Quest controller haptic feedback helper
+  const pulseHaptics = (intensity = 0.28, durationMs = 26) => {
+    if (!activeSession) return;
+    for (const src of activeSession.inputSources) {
+      const gp = src.gamepad as unknown as {
+        hapticActuators?: { pulse?: (v: number, d: number) => Promise<boolean> }[];
+      } | null;
+      const actuator = gp?.hapticActuators?.[0];
+      if (actuator && typeof actuator.pulse === "function") {
+        void actuator.pulse(intensity, durationMs).catch(() => {});
+      }
+    }
+  };
 
   // ── 1. Horizon Compass 3D Sprites ─────────────────────────────────────────
   const cardinalGroup = new THREE.Group();
@@ -247,7 +324,202 @@ export function createSkyDomeVrController(
     }
   };
 
-  // ── 2. Floating 3D Spatial Control Deck ───────────────────────────────────
+  // ── 2. Glowing 3D Targeting Reticle on the Celestial Dome ─────────────────
+  const skyReticleGeo = new THREE.RingGeometry(2.6, 3.3, 40);
+  const skyReticleMat = new THREE.MeshBasicMaterial({
+    color: 0xe8c682,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const skyReticleMesh = new THREE.Mesh(skyReticleGeo, skyReticleMat);
+  skyReticleMesh.visible = false;
+  skyReticleMesh.renderOrder = 35;
+  vrRoot.add(skyReticleMesh);
+
+  // ── 3. Dedicated Floating 3D Celestial Info Window ────────────────────────
+  const infoCanvas = document.createElement("canvas");
+  infoCanvas.width = INFO_CANVAS_W;
+  infoCanvas.height = INFO_CANVAS_H;
+  const infoCtx = infoCanvas.getContext("2d");
+
+  const infoTexture = new THREE.CanvasTexture(infoCanvas);
+  infoTexture.colorSpace = THREE.SRGBColorSpace;
+  infoTexture.minFilter = THREE.LinearFilter;
+
+  const infoGeo = new THREE.PlaneGeometry(INFO_WORLD_W, INFO_WORLD_H);
+  const infoMat = new THREE.MeshBasicMaterial({
+    map: infoTexture,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const infoMesh = new THREE.Mesh(infoGeo, infoMat);
+  infoMesh.name = "sky_vr_info_window";
+  infoMesh.visible = false;
+  infoMesh.renderOrder = 42;
+  vrRoot.add(infoMesh);
+
+  const INFO_BUTTONS: SpatialButtonRect[] = [
+    { id: "info:close", label: "✕ CLOSE", u0: 0.77, v0: 0.05, u1: 0.95, v1: 0.145, accent: "rose" },
+    { id: "info:tonight", label: "21:00 TONIGHT", u0: 0.05, v0: 0.855, u1: 0.48, v1: 0.945, accent: "gold" },
+    { id: "info:plus1h", label: "+1 HOUR ADVANCE", u0: 0.52, v0: 0.855, u1: 0.95, v1: 0.945, accent: "neutral" },
+  ];
+
+  const placeInfoWindowForObject = (azDeg: number, altDeg: number) => {
+    const xrCam = renderer.xr.getCamera();
+    const eyePos = new THREE.Vector3();
+    xrCam.getWorldPosition(eyePos);
+    // Offset slightly right of the selected object & clamp elevation into comfortable eye range
+    const panelAlt = Math.max(-5, Math.min(42, altDeg));
+    const panelAz = (azDeg + 18) % 360;
+    const offset = skyAzAltToVec3(panelAz, panelAlt, 1.88);
+    infoMesh.position.set(eyePos.x + offset.x, eyePos.y + offset.y, eyePos.z + offset.z);
+    infoMesh.lookAt(eyePos.x, eyePos.y, eyePos.z);
+  };
+
+  const drawInfoWindow = () => {
+    if (!infoCtx || !selectedSkyObj) return;
+    const obj = selectedSkyObj;
+    const w = INFO_CANVAS_W;
+    const h = INFO_CANVAS_H;
+
+    infoCtx.clearRect(0, 0, w, h);
+
+    // Smoked Obsidian + Champagne Gold frame
+    infoCtx.beginPath();
+    infoCtx.roundRect(4, 4, w - 8, h - 8, 34);
+    infoCtx.fillStyle = "rgba(4, 9, 18, 0.94)";
+    infoCtx.fill();
+    infoCtx.lineWidth = 3;
+    infoCtx.strokeStyle = "rgba(232, 198, 130, 0.52)";
+    infoCtx.stroke();
+
+    // Top Champagne Gold hairline
+    const g = infoCtx.createLinearGradient(52, 0, 320, 0);
+    g.addColorStop(0, "#e8c682");
+    g.addColorStop(1, "rgba(232, 198, 130, 0)");
+    infoCtx.fillStyle = g;
+    infoCtx.fillRect(52, 4, 260, 4);
+
+    // Category + Status badge
+    infoCtx.textAlign = "left";
+    infoCtx.textBaseline = "alphabetic";
+    infoCtx.font = "600 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+    infoCtx.fillStyle = "#e8c682";
+    infoCtx.fillText(`${obj.category.toUpperCase()}  ·  ${obj.statusLabel.toUpperCase()}`, 52, 68);
+
+    // Object Name
+    infoCtx.font = "700 44px ui-monospace, SFMono-Regular, Menlo, monospace";
+    infoCtx.fillStyle = "#ffffff";
+    infoCtx.fillText(obj.name.toUpperCase(), 52, 126);
+
+    // 4 Live Telemetry Cards (2x2 Grid)
+    const cards = [
+      { k: "AZIMUTH", v: `${Math.round(obj.azDeg)}° ${compassBearing(obj.azDeg)}` },
+      { k: "ALTITUDE", v: `${obj.altDeg >= 0 ? "+" : ""}${obj.altDeg.toFixed(1)}°` },
+      { k: "MAGNITUDE", v: obj.magLabel },
+      { k: "DISTANCE", v: obj.distanceLabel },
+    ];
+    const cardW = (w - 104 - 20) / 2;
+    const cardH = 96;
+    cards.forEach((c, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = 52 + col * (cardW + 20);
+      const cy = 158 + row * (cardH + 16);
+
+      infoCtx.beginPath();
+      infoCtx.roundRect(cx, cy, cardW, cardH, 16);
+      infoCtx.fillStyle = i === 0 || i === 3 ? "rgba(232, 198, 130, 0.08)" : "rgba(255, 255, 255, 0.04)";
+      infoCtx.fill();
+      infoCtx.strokeStyle = i === 0 || i === 3 ? "rgba(232, 198, 130, 0.30)" : "rgba(255, 255, 255, 0.12)";
+      infoCtx.lineWidth = 1.5;
+      infoCtx.stroke();
+
+      infoCtx.font = "600 18px ui-monospace, SFMono-Regular, Menlo, monospace";
+      infoCtx.fillStyle = "#94a3b8";
+      infoCtx.fillText(c.k, cx + 22, cy + 36);
+
+      infoCtx.font = "700 28px ui-monospace, SFMono-Regular, Menlo, monospace";
+      infoCtx.fillStyle = i === 0 || i === 3 ? "#f6e4bc" : "#ffffff";
+      infoCtx.fillText(c.v, cx + 22, cy + 76);
+    });
+
+    // Summary & Fun Fact Box
+    const bodyY = 390;
+    const bodyH = 285;
+    infoCtx.beginPath();
+    infoCtx.roundRect(52, bodyY, w - 104, bodyH, 18);
+    infoCtx.fillStyle = "rgba(7, 13, 25, 0.85)";
+    infoCtx.fill();
+    infoCtx.strokeStyle = "rgba(255, 255, 255, 0.10)";
+    infoCtx.lineWidth = 1.5;
+    infoCtx.stroke();
+
+    infoCtx.font = "400 24px system-ui, -apple-system, sans-serif";
+    infoCtx.fillStyle = "#e2e8f0";
+    const summaryLines = wrapCanvasLines(infoCtx, obj.summary, w - 156, 5);
+    summaryLines.forEach((line, idx) => {
+      infoCtx.fillText(line, 78, bodyY + 46 + idx * 34);
+    });
+
+    if (obj.funFact) {
+      const factTop = bodyY + 58 + summaryLines.length * 34;
+      infoCtx.font = "500 21px ui-monospace, SFMono-Regular, Menlo, monospace";
+      infoCtx.fillStyle = "#e8c682";
+      const factLines = wrapCanvasLines(infoCtx, `✦ ${obj.funFact}`, w - 156, 2);
+      factLines.forEach((line, idx) => {
+        if (factTop + idx * 30 < bodyY + bodyH - 14) {
+          infoCtx.fillText(line, 78, factTop + idx * 30);
+        }
+      });
+    }
+
+    // Draw Info Window Interactive Buttons
+    for (const btn of INFO_BUTTONS) {
+      const bx = btn.u0 * w;
+      const by = btn.v0 * h;
+      const bw = (btn.u1 - btn.u0) * w;
+      const bh = (btn.v1 - btn.v0) * h;
+      const isHover = hoveredInfoButtonId === btn.id;
+
+      infoCtx.beginPath();
+      infoCtx.roundRect(bx, by, bw, bh, 16);
+      if (btn.accent === "rose") {
+        infoCtx.fillStyle = isHover ? "rgba(225, 29, 72, 0.5)" : "rgba(136, 19, 55, 0.48)";
+        infoCtx.strokeStyle = isHover ? "#fda4af" : "rgba(251, 113, 133, 0.7)";
+      } else if (btn.accent === "gold") {
+        infoCtx.fillStyle = isHover ? "rgba(232, 198, 130, 0.36)" : "rgba(232, 198, 130, 0.20)";
+        infoCtx.strokeStyle = "#e8c682";
+      } else {
+        infoCtx.fillStyle = isHover ? "rgba(148, 163, 184, 0.28)" : "rgba(15, 23, 42, 0.80)";
+        infoCtx.strokeStyle = isHover ? "#e8c682" : "rgba(203, 213, 225, 0.28)";
+      }
+      infoCtx.fill();
+      infoCtx.lineWidth = isHover ? 3 : 2;
+      infoCtx.stroke();
+
+      infoCtx.font = "600 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+      infoCtx.textAlign = "center";
+      infoCtx.textBaseline = "middle";
+      infoCtx.fillStyle =
+        btn.accent === "rose"
+          ? "#fecdd3"
+          : btn.accent === "gold"
+            ? "#f6e4bc"
+            : "#e2e8f0";
+      infoCtx.fillText(btn.label, bx + bw / 2, by + bh / 2);
+    }
+
+    infoTexture.needsUpdate = true;
+    infoDirty = false;
+  };
+
+  // ── 4. Floating 3D Spatial Control Deck ───────────────────────────────────
   const panelCanvas = document.createElement("canvas");
   panelCanvas.width = PANEL_CANVAS_W;
   panelCanvas.height = PANEL_CANVAS_H;
@@ -270,24 +542,23 @@ export function createSkyDomeVrController(
   panelMesh.renderOrder = 40;
   vrRoot.add(panelMesh);
 
-  // Glowing laser cursor dot on the 3D panel
+  // Glowing laser cursor dot on panels
   const cursorDot = new THREE.Mesh(
-    new THREE.CircleGeometry(0.011, 20),
+    new THREE.CircleGeometry(0.012, 20),
     new THREE.MeshBasicMaterial({
       color: 0xf6e4bc,
       depthTest: false,
       depthWrite: false,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
     }),
   );
   cursorDot.visible = false;
-  cursorDot.renderOrder = 45;
+  cursorDot.renderOrder = 46;
   vrRoot.add(cursorDot);
 
   const placePanelInFrontOfGaze = (azDeg: number) => {
     const pos = skyAzAltToVec3(azDeg, -24, 1.88);
-    // Keep comfortable standing eye-height offset (`local-floor` eyes sit ~1.55m high)
     const xrCam = renderer.xr.getCamera();
     const eyePos = new THREE.Vector3();
     xrCam.getWorldPosition(eyePos);
@@ -300,7 +571,6 @@ export function createSkyDomeVrController(
   const buildButtonLayout = (): SpatialButtonRect[] => {
     const btns: SpatialButtonRect[] = [];
 
-    // Header Exit VR button (top-right)
     btns.push({
       id: "exit_vr",
       label: "EXIT VR",
@@ -312,7 +582,6 @@ export function createSkyDomeVrController(
       accent: "rose",
     });
 
-    // Row 1: 9 Layer Toggles
     const layers: { id: string; label: string; active: boolean; accent?: "gold" | "emerald" }[] = [
       { id: "layer:lines", label: "LINES", active: state.showConstellations, accent: "gold" },
       { id: "layer:names", label: "NAMES", active: state.showNames, accent: "gold" },
@@ -343,7 +612,6 @@ export function createSkyDomeVrController(
       });
     });
 
-    // Row 2: Time Controls + Deck Controls
     const warpLabel =
       state.warpSpeed === 0
         ? "PLAY"
@@ -387,24 +655,20 @@ export function createSkyDomeVrController(
     const h = PANEL_CANVAS_H;
     panelCtx.clearRect(0, 0, w, h);
 
-    // Smoked Obsidian rounded console plate
-    const r = 34;
     panelCtx.beginPath();
-    panelCtx.roundRect(4, 4, w - 8, h - 8, r);
+    panelCtx.roundRect(4, 4, w - 8, h - 8, 34);
     panelCtx.fillStyle = "rgba(4, 9, 18, 0.90)";
     panelCtx.fill();
     panelCtx.lineWidth = 3;
     panelCtx.strokeStyle = "rgba(232, 198, 130, 0.42)";
     panelCtx.stroke();
 
-    // Champagne-gold top accent hairline
     const grad = panelCtx.createLinearGradient(56, 0, 320, 0);
     grad.addColorStop(0, "#e8c682");
     grad.addColorStop(1, "rgba(232, 198, 130, 0)");
     panelCtx.fillStyle = grad;
     panelCtx.fillRect(56, 4, 260, 4);
 
-    // Header Title + Location + Clock + Gaze Telemetry
     panelCtx.textAlign = "left";
     panelCtx.textBaseline = "alphabetic";
     panelCtx.font = "600 30px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -413,22 +677,31 @@ export function createSkyDomeVrController(
 
     panelCtx.font = "500 22px ui-monospace, SFMono-Regular, Menlo, monospace";
     panelCtx.fillStyle = "#cbd5e1";
-    const gazeStr = `AZ ${Math.round(lastGazeAz)}°  ·  EL ${lastGazeAlt >= 0 ? "+" : ""}${Math.round(lastGazeAlt)}°`;
+    const gazeStr = `AZ ${Math.round(lastGazeAz)}° ${compassBearing(lastGazeAz)}  ·  EL ${lastGazeAlt >= 0 ? "+" : ""}${Math.round(lastGazeAlt)}°`;
     panelCtx.fillText(`${state.clockLabel}   |   ${gazeStr}`, 54, 114);
 
-    // Inspected Object Strip
-    panelCtx.fillStyle = "rgba(232, 198, 130, 0.09)";
+    // Live Laser Target / Prompt Strip
+    const statusText = hoveredSkyObj
+      ? `✦ TARGET LOCKED: ${hoveredSkyObj.name.toUpperCase()} (${hoveredSkyObj.category})  —  PULL TRIGGER FOR INFO WINDOW`
+      : selectedSkyObj
+        ? `INSPECTING: ${selectedSkyObj.name.toUpperCase()}  ·  Az ${Math.round(selectedSkyObj.azDeg)}°  El ${selectedSkyObj.altDeg.toFixed(1)}°`
+        : "AIM LASER AT ANY PLANET, STAR OR CONSTELLATION + TRIGGER TO OPEN 3D INFO WINDOW";
+
+    panelCtx.fillStyle = hoveredSkyObj
+      ? "rgba(232, 198, 130, 0.20)"
+      : "rgba(232, 198, 130, 0.09)";
     panelCtx.beginPath();
     panelCtx.roundRect(54, 146, w - 108, 56, 14);
     panelCtx.fill();
-    panelCtx.strokeStyle = "rgba(232, 198, 130, 0.25)";
-    panelCtx.lineWidth = 1.5;
+    panelCtx.strokeStyle = hoveredSkyObj
+      ? "rgba(232, 198, 130, 0.72)"
+      : "rgba(232, 198, 130, 0.25)";
+    panelCtx.lineWidth = hoveredSkyObj ? 2.5 : 1.5;
     panelCtx.stroke();
-    panelCtx.font = "500 21px ui-monospace, SFMono-Regular, Menlo, monospace";
-    panelCtx.fillStyle = "#f8e8c6";
-    panelCtx.fillText(inspectedLabel, 76, 182);
+    panelCtx.font = "600 20px ui-monospace, SFMono-Regular, Menlo, monospace";
+    panelCtx.fillStyle = hoveredSkyObj ? "#ffffff" : "#f8e8c6";
+    panelCtx.fillText(statusText, 76, 182);
 
-    // Draw interactive buttons
     for (const btn of currentButtons) {
       const bx = btn.u0 * w;
       const by = btn.v0 * h;
@@ -440,17 +713,17 @@ export function createSkyDomeVrController(
       panelCtx.roundRect(bx, by, bw, bh, 16);
 
       if (btn.accent === "rose") {
-        panelCtx.fillStyle = isHovered ? "rgba(225, 29, 72, 0.45)" : "rgba(136, 19, 55, 0.45)";
+        panelCtx.fillStyle = isHovered ? "rgba(225, 29, 72, 0.48)" : "rgba(136, 19, 55, 0.45)";
         panelCtx.strokeStyle = isHovered ? "#fda4af" : "rgba(251, 113, 133, 0.65)";
       } else if (btn.active && btn.accent === "emerald") {
-        panelCtx.fillStyle = isHovered ? "rgba(16, 185, 129, 0.34)" : "rgba(16, 185, 129, 0.22)";
+        panelCtx.fillStyle = isHovered ? "rgba(16, 185, 129, 0.36)" : "rgba(16, 185, 129, 0.22)";
         panelCtx.strokeStyle = "#34d399";
       } else if (btn.active) {
-        panelCtx.fillStyle = isHovered ? "rgba(232, 198, 130, 0.36)" : "rgba(232, 198, 130, 0.22)";
+        panelCtx.fillStyle = isHovered ? "rgba(232, 198, 130, 0.38)" : "rgba(232, 198, 130, 0.22)";
         panelCtx.strokeStyle = "#e8c682";
       } else {
-        panelCtx.fillStyle = isHovered ? "rgba(148, 163, 184, 0.22)" : "rgba(15, 23, 42, 0.72)";
-        panelCtx.strokeStyle = isHovered ? "rgba(232, 198, 130, 0.65)" : "rgba(203, 213, 225, 0.24)";
+        panelCtx.fillStyle = isHovered ? "rgba(148, 163, 184, 0.24)" : "rgba(15, 23, 42, 0.72)";
+        panelCtx.strokeStyle = isHovered ? "rgba(232, 198, 130, 0.68)" : "rgba(203, 213, 225, 0.24)";
       }
       panelCtx.fill();
       panelCtx.lineWidth = isHovered ? 3 : 2;
@@ -470,13 +743,12 @@ export function createSkyDomeVrController(
       panelCtx.fillText(btn.label, bx + bw / 2, by + bh / 2);
     }
 
-    // Bottom hint
     panelCtx.textAlign = "center";
     panelCtx.textBaseline = "middle";
     panelCtx.font = "500 18px ui-monospace, SFMono-Regular, Menlo, monospace";
     panelCtx.fillStyle = "#94a3b8";
     panelCtx.fillText(
-      "AIM LASER + TRIGGER TO SELECT  ·  SQUEEZE GRIP TO RECENTER OR TOGGLE CONSOLE",
+      "AIM LASER AT SKY + TRIGGER TO INSPECT  ·  SQUEEZE GRIP TO RECENTER CONSOLE",
       w / 2,
       h - 46,
     );
@@ -485,13 +757,14 @@ export function createSkyDomeVrController(
     panelDirty = false;
   };
 
-  // ── 3. Dual Quest Controllers + Hand Tracking Pinch Raycasting ────────────
+  // ── 5. Dual Quest Controllers + Hand Tracking Pinch Raycasting ────────────
   const raycaster = new THREE.Raycaster();
   const tempMatrix = new THREE.Matrix4();
   const tempOrigin = new THREE.Vector3();
   const tempDir = new THREE.Vector3();
 
-  const handleAction = (buttonId: string) => {
+  const handleDeckAction = (buttonId: string) => {
+    pulseHaptics(0.32, 30);
     if (buttonId === "exit_vr") {
       void exitVr();
       return;
@@ -523,20 +796,69 @@ export function createSkyDomeVrController(
     else if (buttonId === "time:live") callbacks.onJumpLive();
   };
 
-  const castControllerRay = (ctrl: THREE.Object3D): { hitButton: SpatialButtonRect | null; hitPoint: THREE.Vector3 | null; skyDir: THREE.Vector3 } => {
+  const handleInfoAction = (buttonId: string) => {
+    pulseHaptics(0.32, 30);
+    if (buttonId === "info:close") {
+      selectedSkyObj = null;
+      infoMesh.visible = false;
+      panelDirty = true;
+    } else if (buttonId === "info:tonight") {
+      callbacks.onJumpTonight();
+    } else if (buttonId === "info:plus1h") {
+      callbacks.onStepHours(1);
+    }
+  };
+
+  interface RayResult {
+    hitSurface: "info" | "deck" | "sky";
+    hitButton: SpatialButtonRect | null;
+    hitPoint: THREE.Vector3 | null;
+    hitQuat: THREE.Quaternion | null;
+    skyDir: THREE.Vector3;
+  }
+
+  const castControllerRay = (ctrl: THREE.Object3D): RayResult => {
     tempMatrix.identity().extractRotation(ctrl.matrixWorld);
     tempOrigin.setFromMatrixPosition(ctrl.matrixWorld);
     tempDir.set(0, 0, -1).applyMatrix4(tempMatrix).normalize();
 
-    if (panelVisible && panelMesh.visible) {
-      raycaster.set(tempOrigin, tempDir);
-      const hits = raycaster.intersectObject(panelMesh, false);
-      if (hits.length > 0 && hits[0].uv) {
-        const hitBtn = hitTestSpatialButtons(hits[0].uv.x, hits[0].uv.y, currentButtons);
-        return { hitButton: hitBtn, hitPoint: hits[0].point.clone(), skyDir: tempDir.clone() };
+    raycaster.set(tempOrigin, tempDir);
+
+    if (infoMesh.visible) {
+      const infoHits = raycaster.intersectObject(infoMesh, false);
+      if (infoHits.length > 0 && infoHits[0].uv) {
+        const hitBtn = hitTestSpatialButtons(infoHits[0].uv.x, infoHits[0].uv.y, INFO_BUTTONS);
+        return {
+          hitSurface: "info",
+          hitButton: hitBtn,
+          hitPoint: infoHits[0].point.clone(),
+          hitQuat: infoMesh.quaternion.clone(),
+          skyDir: tempDir.clone(),
+        };
       }
     }
-    return { hitButton: null, hitPoint: null, skyDir: tempDir.clone() };
+
+    if (panelVisible && panelMesh.visible) {
+      const deckHits = raycaster.intersectObject(panelMesh, false);
+      if (deckHits.length > 0 && deckHits[0].uv) {
+        const hitBtn = hitTestSpatialButtons(deckHits[0].uv.x, deckHits[0].uv.y, currentButtons);
+        return {
+          hitSurface: "deck",
+          hitButton: hitBtn,
+          hitPoint: deckHits[0].point.clone(),
+          hitQuat: panelMesh.quaternion.clone(),
+          skyDir: tempDir.clone(),
+        };
+      }
+    }
+
+    return {
+      hitSurface: "sky",
+      hitButton: null,
+      hitPoint: null,
+      hitQuat: null,
+      skyDir: tempDir.clone(),
+    };
   };
 
   const controllers: THREE.Object3D[] = [];
@@ -546,12 +868,12 @@ export function createSkyDomeVrController(
     const ctrl = renderer.xr.getController(i);
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, 0, -4.5),
+      new THREE.Vector3(0, 0, -12),
     ]);
     const lineMat = new THREE.LineBasicMaterial({
       color: 0xe8c682,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
     });
     const line = new THREE.Line(lineGeo, lineMat);
     ctrl.add(line);
@@ -561,36 +883,41 @@ export function createSkyDomeVrController(
 
     const onSelectStart = () => {
       if (!presenting) return;
-      const { hitButton, skyDir } = castControllerRay(ctrl);
-      if (hitButton) {
-        handleAction(hitButton.id);
+      const res = castControllerRay(ctrl);
+      if (res.hitSurface === "info") {
+        if (res.hitButton) handleInfoAction(res.hitButton.id);
+        return;
+      }
+      if (res.hitSurface === "deck") {
+        if (res.hitButton) handleDeckAction(res.hitButton.id);
         return;
       }
       if (callbacks.onPickRayDirection) {
-        const { azDeg, altDeg } = skyVec3ToAzAlt(skyDir);
+        const { azDeg, altDeg } = skyVec3ToAzAlt(res.skyDir);
         const found = callbacks.onPickRayDirection(azDeg, altDeg);
         if (found) {
-          inspectedLabel = found;
+          pulseHaptics(0.42, 42);
+          selectedSkyObj = found;
+          infoMesh.visible = true;
+          placeInfoWindowForObject(found.azDeg, found.altDeg);
+          infoDirty = true;
           panelDirty = true;
+          drawInfoWindow();
         }
       }
     };
 
     const onSqueezeStart = () => {
       if (!presenting) return;
-      if (!panelVisible) {
-        panelVisible = true;
-        panelMesh.visible = true;
-        placePanelInFrontOfGaze(lastGazeAz);
-      } else {
-        placePanelInFrontOfGaze(lastGazeAz);
-      }
+      pulseHaptics(0.24, 24);
+      panelVisible = true;
+      panelMesh.visible = true;
+      placePanelInFrontOfGaze(lastGazeAz);
     };
 
     ctrl.addEventListener("selectstart", onSelectStart);
     ctrl.addEventListener("squeezestart", onSqueezeStart);
 
-    // Optional Quest Hand Tracking joint group (pinch emits selectstart on controller too)
     const hand = renderer.xr.getHand(i);
     vrRoot.add(hand);
   }
@@ -618,7 +945,11 @@ export function createSkyDomeVrController(
       activeSession = null;
       presenting = false;
       vrRoot.visible = false;
+      infoMesh.visible = false;
+      skyReticleMesh.visible = false;
       cursorDot.visible = false;
+      selectedSkyObj = null;
+      hoveredSkyObj = null;
       disposeSpriteGroup(dynamicLabelsGroup);
       callbacks.onVrStateChange(false);
     };
@@ -628,13 +959,13 @@ export function createSkyDomeVrController(
     presenting = true;
     panelVisible = true;
     panelMesh.visible = true;
+    infoMesh.visible = false;
     vrRoot.visible = true;
     rebuildDynamicLabels();
     panelDirty = true;
     drawSpatialPanel();
     callbacks.onVrStateChange(true);
 
-    // Position the spatial console right below the initial horizon once first XR frame settles
     window.setTimeout(() => {
       if (presenting) placePanelInFrontOfGaze(lastGazeAz);
     }, 120);
@@ -643,44 +974,89 @@ export function createSkyDomeVrController(
   const updateFrame = (): { azDeg: number; altDeg: number } | null => {
     if (!presenting) return null;
 
-    // Derive exact topocentric azimuth & elevation from stereoscopic headset gaze
     const xrCam = renderer.xr.getCamera();
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
     const gaze = skyVec3ToAzAlt(forward);
     lastGazeAz = gaze.azDeg;
     lastGazeAlt = gaze.altDeg;
 
-    // Laser hover test on spatial deck
-    let nextHover: string | null = null;
+    let nextDeckHover: string | null = null;
+    let nextInfoHover: string | null = null;
     let cursorPt: THREE.Vector3 | null = null;
+    let cursorQuat: THREE.Quaternion | null = null;
+    let activeSkyRayDir: THREE.Vector3 | null = null;
+
     for (const ctrl of controllers) {
-      const { hitButton, hitPoint } = castControllerRay(ctrl);
-      if (hitPoint) {
-        cursorPt = hitPoint;
-        if (hitButton) {
-          nextHover = hitButton.id;
+      const res = castControllerRay(ctrl);
+      if (res.hitPoint && res.hitQuat) {
+        cursorPt = res.hitPoint;
+        cursorQuat = res.hitQuat;
+        if (res.hitSurface === "info" && res.hitButton) {
+          nextInfoHover = res.hitButton.id;
           break;
         }
+        if (res.hitSurface === "deck" && res.hitButton) {
+          nextDeckHover = res.hitButton.id;
+          break;
+        }
+      } else if (!activeSkyRayDir) {
+        activeSkyRayDir = res.skyDir;
       }
     }
 
-    if (cursorPt) {
+    if (cursorPt && cursorQuat) {
       cursorDot.visible = true;
       cursorDot.position.copy(cursorPt);
-      cursorDot.quaternion.copy(panelMesh.quaternion);
+      cursorDot.quaternion.copy(cursorQuat);
     } else {
       cursorDot.visible = false;
     }
 
-    if (nextHover !== hoveredButtonId) {
-      hoveredButtonId = nextHover;
+    if (nextDeckHover !== hoveredButtonId) {
+      if (nextDeckHover) pulseHaptics(0.12, 15);
+      hoveredButtonId = nextDeckHover;
       panelDirty = true;
     }
 
+    if (nextInfoHover !== hoveredInfoButtonId) {
+      if (nextInfoHover) pulseHaptics(0.12, 15);
+      hoveredInfoButtonId = nextInfoHover;
+      infoDirty = true;
+    }
+
+    // Live sky-dome laser hover targeting (throttled to ~20 Hz for 90fps stereo smoothness)
     const now = performance.now();
+    if (now - lastHoverProbeMs > 50) {
+      lastHoverProbeMs = now;
+      let nextSkyHover: SkyVrPickedObject | null = null;
+      if (!cursorPt && activeSkyRayDir && callbacks.onPickRayDirection) {
+        const { azDeg, altDeg } = skyVec3ToAzAlt(activeSkyRayDir);
+        nextSkyHover = callbacks.onPickRayDirection(azDeg, altDeg);
+      }
+      if (nextSkyHover?.id !== hoveredSkyObj?.id) {
+        if (nextSkyHover) pulseHaptics(0.14, 18);
+        hoveredSkyObj = nextSkyHover;
+        panelDirty = true;
+      }
+    }
+
+    // Snap glowing 3D target reticle onto hovered or selected celestial body
+    const reticleTarget = hoveredSkyObj ?? selectedSkyObj;
+    if (reticleTarget) {
+      skyReticleMesh.visible = true;
+      const pos = skyAzAltToVec3(reticleTarget.azDeg, reticleTarget.altDeg, 145);
+      skyReticleMesh.position.copy(pos);
+      skyReticleMesh.lookAt(0, 0, 0);
+    } else {
+      skyReticleMesh.visible = false;
+    }
+
     if (panelDirty || now - lastPanelRedrawMs > 450) {
       lastPanelRedrawMs = now;
       drawSpatialPanel();
+    }
+    if (infoDirty && infoMesh.visible) {
+      drawInfoWindow();
     }
 
     return gaze;
@@ -710,6 +1086,11 @@ export function createSkyDomeVrController(
         l.geometry.dispose();
         (l.material as THREE.Material).dispose();
       }
+      skyReticleGeo.dispose();
+      skyReticleMat.dispose();
+      infoGeo.dispose();
+      infoMat.dispose();
+      infoTexture.dispose();
       panelGeo.dispose();
       panelMat.dispose();
       panelTexture.dispose();

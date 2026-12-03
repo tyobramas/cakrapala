@@ -8,7 +8,12 @@ import uplandsHorizon from "./uplandsHorizon.json";
 import {
   createSkyDomeVrController,
   type SkyDomeVrHandle,
+  type SkyVrPickedObject,
 } from "@/lib/sky/skyDomeVr";
+import {
+  BODY_PROFILES,
+  STAR_PROFILES,
+} from "@/lib/astronomy/celestialObjectProfiles";
 import { useWebXrAvailability } from "@/lib/vr/webxr";
 import {
   TelemetryBackIcon as ArrowLeft,
@@ -533,7 +538,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   const skyVrRef = useRef<SkyDomeVrHandle | null>(null);
   const vrActionRef = useRef<{
     jumpTonight: () => void;
-    pickSkyAt: (azDeg: number, altDeg: number) => string | null;
+    pickSkyAt: (azDeg: number, altDeg: number) => SkyVrPickedObject | null;
   }>({
     jumpTonight: () => {},
     pickSkyAt: () => null,
@@ -4545,43 +4550,123 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           return (Math.acos(cosD) * 180) / Math.PI;
         };
 
-        let bestLabel: string | null = null;
-        let bestDist = 7.5;
+        let bestObj: SkyVrPickedObject | null = null;
+        let bestDist = 9.0;
 
         const vrBodies = [
-          { name: "Sun", azimuthDeg: solarState.azimuthDeg, altitudeDeg: solarState.altitudeDeg, mag: -26.7 },
-          { name: "Moon", azimuthDeg: topoMoon.azimuthDeg, altitudeDeg: topoMoon.altitudeDeg, mag: topoMoon.mag },
-          ...topoPlanets,
+          {
+            id: "sun",
+            name: "Sun",
+            category: "G2V Star",
+            azimuthDeg: solarState.azimuthDeg,
+            altitudeDeg: solarState.altitudeDeg,
+            mag: -26.7,
+          },
+          {
+            id: "moon",
+            name: "Moon",
+            category: `Natural Satellite · ${Math.round((topoMoon.illuminationFraction ?? 0.5) * 100)}% Lit`,
+            azimuthDeg: topoMoon.azimuthDeg,
+            altitudeDeg: topoMoon.altitudeDeg,
+            mag: topoMoon.mag,
+          },
+          ...topoPlanets.map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: "Solar System Planet",
+            azimuthDeg: p.azimuthDeg,
+            altitudeDeg: p.altitudeDeg,
+            mag: p.mag,
+          })),
         ];
 
         for (const b of vrBodies) {
+          if (showGround && b.altitudeDeg < -2) continue;
           const d = angularDistDeg(azDeg, altDeg, b.azimuthDeg, b.altitudeDeg);
           if (d < bestDist) {
             bestDist = d;
-            bestLabel = `${b.name.toUpperCase()}  ·  Az ${Math.round(b.azimuthDeg)}°  El ${Math.round(b.altitudeDeg)}°  Mag ${b.mag.toFixed(1)}`;
+            const prof = BODY_PROFILES[b.id.toLowerCase()];
+            bestObj = {
+              id: `body:${b.id}`,
+              name: b.name,
+              category: b.category,
+              azDeg: b.azimuthDeg,
+              altDeg: b.altitudeDeg,
+              magLabel: `${b.mag.toFixed(1)} mag`,
+              distanceLabel: prof?.distanceLy ?? "Solar System",
+              statusLabel: b.altitudeDeg >= 0 ? "Visible" : "Below Horizon",
+              summary:
+                prof?.description ??
+                `${b.name} tracked live in topocentric sky coordinates from ${location.name}.`,
+              funFact: prof?.funFact ?? null,
+            };
           }
         }
+
         for (const s of topoStars) {
-          if (!s.name || s.mag > 3.2) continue;
+          if (!s.name || s.mag > 3.5) continue;
+          if (showGround && s.altitudeDeg < 0) continue;
           const d = angularDistDeg(azDeg, altDeg, s.azimuthDeg, s.altitudeDeg);
           if (d < bestDist) {
             bestDist = d;
-            bestLabel = `STAR ${s.name.toUpperCase()}  ·  Az ${Math.round(s.azimuthDeg)}°  El ${Math.round(s.altitudeDeg)}°  Mag ${s.mag.toFixed(2)}`;
+            const prof = STAR_PROFILES[s.name.toLowerCase()];
+            bestObj = {
+              id: `star:${s.name}`,
+              name: s.name,
+              category: prof?.spectralType ? `Star · ${prof.spectralType}` : "Bright Star",
+              azDeg: s.azimuthDeg,
+              altDeg: s.altitudeDeg,
+              magLabel: `${s.mag.toFixed(2)} mag`,
+              distanceLabel: prof?.distanceLy ?? "Milky Way",
+              statusLabel: s.altitudeDeg >= 0 ? "Visible" : "Below Horizon",
+              summary:
+                prof?.description ??
+                `Cataloged Yale BSC5 star visible at Azimuth ${Math.round(s.azimuthDeg)}° and Altitude ${s.altitudeDeg.toFixed(1)}°.`,
+              funFact: prof?.funFact ?? null,
+            };
           }
         }
-        if (!bestLabel) {
+
+        if (!bestObj) {
+          let bestConDist = 13.0;
           for (const c of constellations) {
+            if (showGround && c.centerAltDeg < 0) continue;
             const d = angularDistDeg(azDeg, altDeg, c.centerAzDeg, c.centerAltDeg);
-            if (d < 12) {
-              bestLabel = `CONSTELLATION ${c.name.toUpperCase()}  ·  Az ${Math.round(c.centerAzDeg)}°  El ${Math.round(c.centerAltDeg)}°`;
-              break;
+            if (d < bestConDist) {
+              bestConDist = d;
+              const prof = getConstellationProfile(c.abbreviation || c.name);
+              bestObj = {
+                id: `con:${c.abbreviation}`,
+                name: c.name,
+                category: `IAU Constellation · ${c.abbreviation}`,
+                azDeg: c.centerAzDeg,
+                altDeg: c.centerAltDeg,
+                magLabel: prof?.brightestStar ?? "IAU 88",
+                distanceLabel: prof?.monthBestSeen ?? "Deep Sky",
+                statusLabel: c.centerAltDeg >= 0 ? "Visible" : "Below Horizon",
+                summary:
+                  prof?.mythology ??
+                  prof?.englishName ??
+                  `Official IAU constellation ${c.name} (${c.abbreviation}) centered at Az ${Math.round(c.centerAzDeg)}°, Alt ${c.centerAltDeg.toFixed(1)}°.`,
+                funFact: prof?.englishName ? `Meaning: "${prof.englishName}"` : null,
+              };
             }
           }
         }
-        return bestLabel;
+
+        return bestObj;
       },
     };
-  }, [handleJumpTonight, solarState, topoMoon, topoPlanets, topoStars, constellations]);
+  }, [
+    handleJumpTonight,
+    location.name,
+    showGround,
+    solarState,
+    topoMoon,
+    topoPlanets,
+    topoStars,
+    constellations,
+  ]);
 
   useEffect(() => {
     skyVrRef.current?.syncState({

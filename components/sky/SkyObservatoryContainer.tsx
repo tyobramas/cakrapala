@@ -2,31 +2,21 @@
 
 /**
  * SkyObservatoryContainer — Full-Viewport Precision IAU Celestial Sky Observatory.
- * Location resolution priority:
+ * Location resolution priority (zero New York bias on GPS-less devices like Meta Quest):
  *   1. Explicit user-selected location persisted in localStorage
- *   2. Automatic live browser Geolocation (with reverse-geocoded city name & real IANA timezone)
- *   3. New York (40.7128° N, 74.0060° W, America/New_York) fallback if geolocation is denied/unavailable
+ *   2. Instant device IANA timezone anchor (`resolveInitialObserverLocation`) on frame 0
+ *   3. Automatic live GPS (Capacitor native Geolocation or browser Geolocation)
+ *   4. Automatic IP geolocation (`/api/geocode/ip` on Vercel Edge) when GPS is unavailable/denied
  */
 
 import { useState, useEffect, useCallback } from "react";
 import dynamic from "next/dynamic";
-import { PRESET_CITIES, type ObserverLocation } from "@/lib/astronomy/topocentricSky";
+import { type ObserverLocation } from "@/lib/astronomy/topocentricSky";
+import { resolveInitialObserverLocation } from "@/lib/astronomy/deviceRegion";
 import { getCurrentPositionCrossPlatform } from "@/lib/mobile/nativeBridge";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 
 const STORAGE_KEY = "cakrapala_sky_location_v3";
-
-const NEW_YORK_DEFAULT: ObserverLocation = PRESET_CITIES.find(
-  (c) => c.name === "New York",
-) ?? {
-  name: "New York",
-  country: "United States",
-  latitude: 40.7128,
-  longitude: -74.006,
-  timezoneOffsetHours: -5,
-  timeZone: "America/New_York",
-  elevationMeters: 10,
-};
 
 const GroundSkyScene = dynamic(() => import("./GroundSkyScene"), {
   ssr: false,
@@ -40,10 +30,54 @@ const GroundSkyScene = dynamic(() => import("./GroundSkyScene"), {
 });
 
 export default function SkyObservatoryContainer() {
-  const [location, setLocation] = useState<ObserverLocation>(NEW_YORK_DEFAULT);
+  const [location, setLocation] = useState<ObserverLocation>(() =>
+    resolveInitialObserverLocation(STORAGE_KEY),
+  );
 
   useEffect(() => {
     let active = true;
+
+    const resolveFromIp = async () => {
+      try {
+        const res = await fetch("/api/geocode/ip", { cache: "no-store" });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          city?: string;
+          country?: string;
+          latitude?: number;
+          longitude?: number;
+          timeZone?: string;
+        };
+        if (
+          data.ok &&
+          typeof data.latitude === "number" &&
+          typeof data.longitude === "number" &&
+          active
+        ) {
+          const offsetHours = -new Date().getTimezoneOffset() / 60;
+          setLocation((prev) =>
+            prev.elevationSource === "gps" || prev.country === "Current GPS"
+              ? prev
+              : {
+                  name: data.city || "Local Observatory",
+                  country: data.country || "IP Region",
+                  latitude: data.latitude!,
+                  longitude: data.longitude!,
+                  timezoneOffsetHours: offsetHours,
+                  timeZone:
+                    data.timeZone ||
+                    Intl.DateTimeFormat().resolvedOptions().timeZone ||
+                    undefined,
+                  elevationMeters: 20,
+                  elevationSource: "preset",
+                },
+          );
+        }
+      } catch {
+        // Keep IANA timezone-matched location cleanly
+      }
+    };
 
     const resolveInitialLocation = () => {
       // 1. Respect explicit user-chosen location saved previously
@@ -65,8 +99,17 @@ export default function SkyObservatoryContainer() {
         // Ignore storage errors
       }
 
-      // 2. Try automatic live GPS (Capacitor native Geolocation or browser Geolocation); fall back to New York
-      void getCurrentPositionCrossPlatform({ timeoutMs: 8000, maximumAgeMs: 120000 })
+      // 2. Immediately anchor to device's real IANA timezone (e.g. Asia/Jakarta -> Jakarta)
+      if (active) {
+        setLocation(resolveInitialObserverLocation(STORAGE_KEY));
+      }
+
+      // 3. Immediately refine via Vercel Edge IP geolocation (<200ms on Meta Quest / Wi-Fi devices),
+      //    while live hardware GPS (below) automatically supersedes IP geo whenever available.
+      void resolveFromIp();
+
+      // 4. Try automatic live GPS; on GPS-less devices (Meta Quest / Desktop), IP geo + IANA stay active
+      void getCurrentPositionCrossPlatform({ timeoutMs: 6500, maximumAgeMs: 120000 })
         .then(async (coords) => {
           if (!active) return;
           const lat = Math.round(coords.latitude * 10000) / 10000;
@@ -118,7 +161,8 @@ export default function SkyObservatoryContainer() {
           }
         })
         .catch(() => {
-          // Permission denied / timeout / unavailable -> keep New York default cleanly
+          // GPS unavailable/denied (common on Meta Quest & desktops) -> refine with real IP city geolocation
+          void resolveFromIp();
         });
     };
 
