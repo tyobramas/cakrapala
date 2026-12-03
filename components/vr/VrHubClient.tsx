@@ -1,16 +1,66 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download } from "lucide-react";
 import { useWebXrAvailability } from "@/lib/vr/webxr";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
 import {
   ConstellationLinesIcon,
   SolarPlanetsIcon,
 } from "@/components/sky/SkyPremiumIcons";
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
 export default function VrHubClient() {
   const { availability, isSupported, headsetLabel } = useWebXrAvailability();
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalledPwa, setIsInstalledPwa] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isCapacitorNative()) return;
+
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (standalone) {
+      queueMicrotask(() => setIsInstalledPwa(true));
+    }
+
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsInstalledPwa(true);
+      setInstallPrompt(null);
+    };
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === "accepted") {
+      setIsInstalledPwa(true);
+      setInstallPrompt(null);
+    }
+  };
 
   return (
     <div className="relative min-h-[100dvh] w-full overflow-x-hidden bg-[#02050d] text-slate-100">
@@ -52,32 +102,44 @@ export default function VrHubClient() {
             </div>
           </div>
 
-          {/* Truthful Real-Time WebXR Hardware Detection Pill */}
-          <div
-            className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] ${
-              isSupported
-                ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-200"
-                : availability === "checking"
-                  ? "border-white/15 bg-white/[0.05] text-slate-300"
-                  : "border-[#e8c682]/35 bg-[#e8c682]/10 text-[#f6e4bc]"
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
+          {/* Right cluster: Real PWA Install Trigger + Truthful WebXR Detection Pill */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {installPrompt && !isInstalledPwa && (
+              <button
+                type="button"
+                onClick={() => void handleInstallPwa()}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e8c682]/60 bg-[#e8c682]/18 px-4 py-1.5 font-mono text-[11px] font-semibold tracking-[0.12em] text-[#f6e4bc] uppercase shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition-colors hover:bg-[#e8c682]/28 active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Install App</span>
+              </button>
+            )}
+            <div
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] ${
                 isSupported
-                  ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                  ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-200"
                   : availability === "checking"
-                    ? "bg-slate-400"
-                    : "bg-[#e8c682]"
+                    ? "border-white/15 bg-white/[0.05] text-slate-300"
+                    : "border-[#e8c682]/35 bg-[#e8c682]/10 text-[#f6e4bc]"
               }`}
-            />
-            <span>
-              {availability === "checking"
-                ? "Checking WebXR headset…"
-                : isSupported
-                  ? `WebXR Ready${headsetLabel ? ` · ${headsetLabel}` : ""}`
-                  : "Open in Meta Quest Browser for VR"}
-            </span>
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isSupported
+                    ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                    : availability === "checking"
+                      ? "bg-slate-400"
+                      : "bg-[#e8c682]"
+                }`}
+              />
+              <span>
+                {availability === "checking"
+                  ? "Checking WebXR headset…"
+                  : isSupported
+                    ? `WebXR Ready${headsetLabel ? ` · ${headsetLabel}` : ""}`
+                    : "Open in Meta Quest Browser for VR"}
+              </span>
+            </div>
           </div>
         </header>
 
