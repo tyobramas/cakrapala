@@ -2154,6 +2154,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     const height = container.clientHeight || window.innerHeight;
 
     const scene = new THREE.Scene();
+    const skyWorldGroup = new THREE.Group();
+    skyWorldGroup.name = "sky_world_group";
+    scene.add(skyWorldGroup);
     const camera = new THREE.PerspectiveCamera(camFovRef.current, width / height, 0.1, 2200);
     camera.position.set(0, 0, 0);
 
@@ -2322,7 +2325,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       `,
     });
     const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(SKY_SPHERE_RADIUS, 64, 48), skyDomeMat);
-    scene.add(skyMesh);
+    skyWorldGroup.add(skyMesh);
 
     // 2. Bumantara volcanic uplands: cylindrical skyline and a planar foreground at the nadir.
     const landscapeGroup = new THREE.Group();
@@ -2449,8 +2452,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       opacity: isMobileSkyPrestige ? 0.34 : 0.28,
     });
     const horizRing = new THREE.LineLoop(horizGeom, horizRingMat);
-    scene.add(horizRing);
-    scene.add(landscapeGroup);
+    skyWorldGroup.add(horizRing);
+    skyWorldGroup.add(landscapeGroup);
 
     // 3A. Precision Azimuthal (Horizontal Az/Alt) Coordinate Grid + Local Meridian
     const azimuthGridGroup = new THREE.Group();
@@ -2503,7 +2506,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ),
       );
     }
-    scene.add(azimuthGridGroup);
+    skyWorldGroup.add(azimuthGridGroup);
 
     // 3B. Precision Equatorial (RA/Dec) Coordinate Grid + Celestial Equator + Golden Ecliptic
     const equatorialGridGroup = new THREE.Group();
@@ -2541,7 +2544,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         }),
       ),
     );
-    scene.add(equatorialGridGroup);
+    skyWorldGroup.add(equatorialGridGroup);
 
     // 4. Persistent Yale BSC5 Starfield (2,887 Stars — updated in-place, zero GC)
     const starGeom = new THREE.BufferGeometry();
@@ -2591,7 +2594,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     });
     const starPoints = new THREE.Points(starGeom, starMat);
     starPoints.frustumCulled = false;
-    scene.add(starPoints);
+    skyWorldGroup.add(starPoints);
 
     // 5. Persistent Constellation Lines (Normal + Highlighted)
     const normalLineGeom = new THREE.BufferGeometry();
@@ -2602,7 +2605,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     });
     const normalLines = new THREE.LineSegments(normalLineGeom, normalLineMat);
     normalLines.frustumCulled = false;
-    scene.add(normalLines);
+    skyWorldGroup.add(normalLines);
 
     const hlLineGeom = new THREE.BufferGeometry();
     const hlLineMat = new THREE.LineBasicMaterial({
@@ -2612,11 +2615,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     });
     const hlLines = new THREE.LineSegments(hlLineGeom, hlLineMat);
     hlLines.frustumCulled = false;
-    scene.add(hlLines);
+    skyWorldGroup.add(hlLines);
 
     // 6. Cached Constellation Mythological Artworks (Exact Precessed J2000 -> HOR)
     const artGroup = new THREE.Group();
-    scene.add(artGroup);
+    skyWorldGroup.add(artGroup);
     const artCache = new Map<
       string,
       {
@@ -2678,12 +2681,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
     // 7. Persistent Deep Sky Nebulae Group
     const nebulaeGroup = new THREE.Group();
-    scene.add(nebulaeGroup);
+    skyWorldGroup.add(nebulaeGroup);
     const nebulaSpriteMap = new Map<string, THREE.Sprite>();
 
     // 8. Persistent Distortion-Free Billboarded Solar System Bodies (1:1 Circle Everywhere)
     const bodiesGroup = new THREE.Group();
-    scene.add(bodiesGroup);
+    skyWorldGroup.add(bodiesGroup);
     const unitPlane = new THREE.PlaneGeometry(1, 1);
 
     // Sun (unified photosphere + soft seamless corona — rendered behind Moon during eclipses)
@@ -2749,7 +2752,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
     // 9. Persistent Live Satellites Group (Crisp Tilted Spacecraft Icon Shader w/ Solar Panels + Glowing Core)
     const satellitesGroup = new THREE.Group();
-    scene.add(satellitesGroup);
+    skyWorldGroup.add(satellitesGroup);
     const satPointsGeom = new THREE.BufferGeometry();
     const satPointsMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -3527,7 +3530,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     window.addEventListener("orientationchange", onOrientationChange);
 
     // ── Main 60 FPS / 72-90 Hz WebXR Render Loop ─────────────────────────────
-    const vrController = createSkyDomeVrController(renderer, scene, {
+    const vrController = createSkyDomeVrController(renderer, scene, skyWorldGroup, {
       onToggle: (key) => {
         if (key === "lines") setShowConstellations((p) => !p);
         else if (key === "names") setShowNames((p) => !p);

@@ -156,15 +156,26 @@ export function createSolarSystemVrController(
   let presenting = false;
   let panelMesh: Mesh | null = null;
   let panelTexture: AdvancedDynamicTexture | null = null;
+  let miniPillMesh: Mesh | null = null;
+  let miniPillTexture: AdvancedDynamicTexture | null = null;
   let infoMesh: Mesh | null = null;
   let infoTexture: AdvancedDynamicTexture | null = null;
   let hoverRingMesh: Mesh | null = null;
   let panelVisible = true;
+  let dragOrbitEnabled = true;
   let infoTab: InfoTabId = "overview";
   let hoveredPlanetId: PlanetId | null = null;
   let beforeRenderObs: Observer<Scene> | null = null;
   let xrPointerObs: Observer<PointerInfo> | null = null;
   let disposed = false;
+
+  // Hand / Trigger Drag-to-Orbit state (works with Hand Tracking & Controllers, zero feedback loop)
+  let dragPointerId: number | null = null;
+  let lastHandAz = 0;
+  let lastHandEl = 0;
+  let orbitYawApplied = 0;
+  let dragVelYaw = 0;
+  let dragVelEl = 0;
 
   const activeControllers = new Set<WebXRInputSource>();
 
@@ -176,6 +187,7 @@ export function createSolarSystemVrController(
   let orbitsBtn: Button | null = null;
   let labelsBtn: Button | null = null;
   let cometsBtn: Button | null = null;
+  let dragBtn: Button | null = null;
   const speedButtons = new Map<SolarTimePresetId, Button>();
   const bodyButtons = new Map<string, Button>();
 
@@ -327,6 +339,12 @@ export function createSolarSystemVrController(
       if (orbitsBtn) setButtonStyle(orbitsBtn, state.showOrbits ? "gold" : "idle");
       if (labelsBtn) setButtonStyle(labelsBtn, state.showLabels ? "gold" : "idle");
       if (cometsBtn) setButtonStyle(cometsBtn, state.showComets ? "gold" : "idle");
+      if (dragBtn) {
+        if (dragBtn.textBlock) {
+          dragBtn.textBlock.text = dragOrbitEnabled ? "DRAG: ON" : "DRAG: OFF";
+        }
+        setButtonStyle(dragBtn, dragOrbitEnabled ? "gold" : "idle");
+      }
 
       speedButtons.forEach((btn, id) => {
         setButtonStyle(
@@ -353,10 +371,14 @@ export function createSolarSystemVrController(
   const placeVrRig = (pos: Vector3, lookAtTarget: Vector3) => {
     const xrCam = xrHelper?.baseExperience?.camera;
     if (!xrCam) return;
+    dragPointerId = null;
+    dragVelYaw = 0;
+    dragVelEl = 0;
     xrCam.position.copyFrom(pos);
     const dir = lookAtTarget.subtract(pos);
     const yaw = Math.atan2(dir.x, dir.z);
     xrCam.rotationQuaternion = Quaternion.FromEulerAngles(0, yaw, 0);
+    orbitYawApplied = yaw;
   };
 
   const focusBody = (id: PlanetId | null) => {
@@ -570,6 +592,83 @@ export function createSolarSystemVrController(
     bodyCard.addControl(infoBodyText);
   };
 
+  const setDeckMinimized = (minimized: boolean) => {
+    panelVisible = !minimized;
+    if (panelMesh) panelMesh.setEnabled(presenting && panelVisible);
+    if (miniPillMesh) miniPillMesh.setEnabled(presenting && !panelVisible);
+  };
+
+  const applyOrbitStep = (dYaw: number, dEl: number) => {
+    const xrCam = xrHelper?.baseExperience?.camera;
+    if (!xrCam || !presenting) return;
+    const pivotPose = lastState.selectedPlanetId
+      ? callbacks.getBodyWorldPose(lastState.selectedPlanetId)
+      : null;
+    const pivot = pivotPose ? pivotPose.position : VR_OVERVIEW_LOOK;
+
+    const offset = xrCam.position.subtract(pivot);
+    const radius = Math.max(3.5, offset.length());
+    const curAz = Math.atan2(offset.x, offset.z);
+    const curEl = Math.asin(Math.max(-0.92, Math.min(0.92, offset.y / radius)));
+
+    const nextAz = curAz + dYaw;
+    const nextEl = Math.max(-1.18, Math.min(1.18, curEl + dEl));
+    const cosEl = Math.cos(nextEl);
+
+    xrCam.position.set(
+      pivot.x + radius * cosEl * Math.sin(nextAz),
+      pivot.y + radius * Math.sin(nextEl),
+      pivot.z + radius * cosEl * Math.cos(nextAz),
+    );
+    const yawRot = Quaternion.FromEulerAngles(0, dYaw, 0);
+    xrCam.rotationQuaternion = yawRot.multiply(
+      xrCam.rotationQuaternion ?? Quaternion.Identity(),
+    );
+    orbitYawApplied += dYaw;
+  };
+
+  const buildMiniPill = () => {
+    if (miniPillMesh || !xrHelper?.baseExperience?.camera) return;
+
+    const pill = MeshBuilder.CreatePlane(
+      "vr_solar_mini_pill",
+      { width: 0.44, height: 0.13 },
+      scene,
+    );
+    pill.parent = xrHelper.baseExperience.camera;
+    pill.position = new Vector3(0, -0.58, 1.56);
+    pill.rotation = new Vector3(0.36, 0, 0);
+    pill.isPickable = true;
+    pill.renderingGroupId = 2;
+    pill.setEnabled(false);
+
+    const adt = AdvancedDynamicTexture.CreateForMesh(pill, 440, 130, true);
+    miniPillMesh = pill;
+    miniPillTexture = adt;
+
+    const btn = Button.CreateSimpleButton("vr_mini_restore_btn", "☰  CONTROLS");
+    btn.width = "100%";
+    btn.height = "100%";
+    btn.color = GOLD_SOFT;
+    btn.background = OBSIDIAN_BG;
+    btn.thickness = 3;
+    btn.cornerRadius = 56;
+    btn.fontSize = 30;
+    btn.fontFamily = "monospace";
+    btn.onPointerEnterObservable.add(() => {
+      btn.background = CHIP_ACTIVE_BG;
+      pulseControllers(0.12, 16);
+    });
+    btn.onPointerOutObservable.add(() => {
+      btn.background = OBSIDIAN_BG;
+    });
+    btn.onPointerUpObservable.add(() => {
+      pulseControllers(0.28, 26);
+      setDeckMinimized(false);
+    });
+    adt.addControl(btn);
+  };
+
   const buildSpatialDeck = () => {
     if (panelMesh || !xrHelper?.baseExperience?.camera) return;
 
@@ -613,7 +712,7 @@ export function createSolarSystemVrController(
 
     const titleCol = new StackPanel("vr_title_col");
     titleCol.isVertical = true;
-    titleCol.width = "980px";
+    titleCol.width = "840px";
     titleCol.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
     headerRow.addControl(titleCol);
 
@@ -638,22 +737,36 @@ export function createSolarSystemVrController(
 
     const rightHeader = new StackPanel("vr_right_header");
     rightHeader.isVertical = false;
-    rightHeader.width = "500px";
+    rightHeader.width = "640px";
+    rightHeader.spacing = 10;
     rightHeader.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
     headerRow.addControl(rightHeader);
 
     epochText = new TextBlock("vr_epoch_text", "LIVE UTC");
     epochText.color = "#94A3B8";
-    epochText.fontSize = 20;
+    epochText.fontSize = 19;
     epochText.fontFamily = "monospace";
-    epochText.width = "320px";
+    epochText.width = "270px";
     epochText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
     rightHeader.addControl(epochText);
+
+    const minimizeBtn = makeSpatialButton(
+      "vr_minimize_btn",
+      "— MINIMIZE",
+      180,
+      62,
+      () => {
+        pulseControllers(0.22, 22);
+        setDeckMinimized(true);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    rightHeader.addControl(minimizeBtn);
 
     const exitBtn = makeSpatialButton(
       "vr_exit_btn",
       "EXIT VR",
-      160,
+      155,
       62,
       () => {
         pulseControllers(0.3, 30);
@@ -818,15 +931,20 @@ export function createSolarSystemVrController(
       },
       () => pulseControllers(0.1, 14),
     );
-    const hideBtn = makeSpatialButton(
-      "vr_hide_btn",
-      "HIDE (B/Y)",
+    dragBtn = makeSpatialButton(
+      "vr_drag_btn",
+      "DRAG: ON",
       220,
       64,
       () => {
-        pulseControllers(0.2, 20);
-        panelVisible = false;
-        if (panelMesh) panelMesh.setEnabled(false);
+        pulseControllers(0.22, 22);
+        dragOrbitEnabled = !dragOrbitEnabled;
+        if (!dragOrbitEnabled) {
+          dragPointerId = null;
+          dragVelYaw = 0;
+          dragVelEl = 0;
+        }
+        applyPanelState(lastState);
       },
       () => pulseControllers(0.1, 14),
     );
@@ -836,11 +954,11 @@ export function createSolarSystemVrController(
     layerRow.addControl(zoomInBtn);
     layerRow.addControl(zoomOutBtn);
     layerRow.addControl(recenterBtn);
-    layerRow.addControl(hideBtn);
+    layerRow.addControl(dragBtn);
 
     const hint = new TextBlock(
       "vr_hint",
-      "CLICK ANY 3D PLANET WITH LASER TO OPEN INFO WINDOW  ·  LEFT STICK: FLY  ·  RIGHT STICK: ELEVATION & TURN  ·  B/Y: TOGGLE DECK",
+      "PINCH/TRIGGER + DRAG SPACE: ORBIT  ·  TAP PLANET: 3D INFO  ·  — MINIMIZE: COLLAPSE  ·  B/Y: TOGGLE",
     );
     hint.color = "#94A3B8";
     hint.fontSize = 16;
@@ -856,11 +974,50 @@ export function createSolarSystemVrController(
     xrPointerObs = scene.onPointerObservable.add((info) => {
       if (!presenting) return;
       const picked = info.pickInfo?.pickedMesh;
+      const isUiHit =
+        picked === panelMesh || picked === infoMesh || picked === miniPillMesh;
       const meta = picked?.metadata as { planetId?: PlanetId; type?: string } | undefined;
       const hitPlanetId: PlanetId | null =
-        meta?.planetId ?? (meta?.type === "sun" ? "sun" : null);
+        !isUiHit ? (meta?.planetId ?? (meta?.type === "sun" ? "sun" : null)) : null;
+      const ptrId = (info.event as PointerEvent | undefined)?.pointerId ?? 0;
+      const rayDir = info.pickInfo?.ray?.direction;
+
+      if (info.type === PointerEventTypes.POINTERUP) {
+        if (dragPointerId === ptrId) {
+          dragPointerId = null;
+        }
+        return;
+      }
 
       if (info.type === PointerEventTypes.POINTERMOVE) {
+        if (dragPointerId === ptrId && dragOrbitEnabled && rayDir) {
+          const dir = rayDir.normalizeToNew();
+          const curHandAz = Math.atan2(dir.x, dir.z) - orbitYawApplied;
+          const curHandEl = Math.asin(Math.max(-0.98, Math.min(0.98, dir.y)));
+
+          let dAz = curHandAz - lastHandAz;
+          if (dAz > Math.PI) dAz -= Math.PI * 2;
+          if (dAz < -Math.PI) dAz += Math.PI * 2;
+          const dEl = curHandEl - lastHandEl;
+
+          lastHandAz = curHandAz;
+          lastHandEl = curHandEl;
+
+          // Clamp per-frame spike and apply feedback-free 1:1 hand-grab orbit
+          const clampedAz = Math.max(-0.22, Math.min(0.22, dAz));
+          const clampedEl = Math.max(-0.18, Math.min(0.18, dEl));
+          const orbitYaw = -clampedAz * 1.45;
+          const orbitEl = -clampedEl * 1.25;
+
+          if (Math.abs(orbitYaw) > 0.0004 || Math.abs(orbitEl) > 0.0004) {
+            applyOrbitStep(orbitYaw, orbitEl);
+            const dt = Math.max(0.008, Math.min(0.05, scene.getEngine().getDeltaTime() / 1000));
+            dragVelYaw = Math.max(-2.6, Math.min(2.6, orbitYaw / dt));
+            dragVelEl = Math.max(-1.8, Math.min(1.8, orbitEl / dt));
+          }
+          return;
+        }
+
         if (hitPlanetId !== hoveredPlanetId) {
           hoveredPlanetId = hitPlanetId;
           if (hitPlanetId) pulseControllers(0.14, 18);
@@ -869,12 +1026,25 @@ export function createSolarSystemVrController(
         return;
       }
 
-      if (info.type === PointerEventTypes.POINTERDOWN && hitPlanetId) {
-        pulseControllers(0.4, 40);
-        infoTab = "overview";
-        callbacks.onSelectBody(hitPlanetId);
-        // Open Info Window immediately without forcing disorienting instant teleport (user can tap FLY HERE)
-        applyPanelState({ ...lastState, selectedPlanetId: hitPlanetId });
+      if (info.type === PointerEventTypes.POINTERDOWN) {
+        if (hitPlanetId) {
+          pulseControllers(0.4, 40);
+          infoTab = "overview";
+          callbacks.onSelectBody(hitPlanetId);
+          // Open Info Window immediately without forcing disorienting instant teleport (user can tap FLY HERE)
+          applyPanelState({ ...lastState, selectedPlanetId: hitPlanetId });
+          return;
+        }
+
+        if (!isUiHit && dragOrbitEnabled && rayDir) {
+          const dir = rayDir.normalizeToNew();
+          dragPointerId = ptrId;
+          lastHandAz = Math.atan2(dir.x, dir.z) - orbitYawApplied;
+          lastHandEl = Math.asin(Math.max(-0.98, Math.min(0.98, dir.y)));
+          dragVelYaw = 0;
+          dragVelEl = 0;
+          pulseControllers(0.12, 16);
+        }
       }
     });
   };
@@ -907,8 +1077,7 @@ export function createSolarSystemVrController(
           toggleBtn.onButtonStateChangedObservable.add((comp) => {
             if (comp.changes.pressed && comp.pressed && presenting) {
               pulseControllers(0.2, 22);
-              panelVisible = !panelVisible;
-              if (panelMesh) panelMesh.setEnabled(panelVisible);
+              setDeckMinimized(panelVisible);
             }
           });
         }
@@ -952,18 +1121,26 @@ export function createSolarSystemVrController(
 
       if (isNowInVr) {
         buildSpatialDeck();
+        buildMiniPill();
         buildInfoWindow();
-        panelVisible = true;
-        if (panelMesh) panelMesh.setEnabled(true);
+        dragPointerId = null;
+        dragVelYaw = 0;
+        dragVelEl = 0;
+        orbitYawApplied = 0;
+        setDeckMinimized(false);
         focusBody(lastState.selectedPlanetId);
         applyPanelState(lastState);
       } else {
         hoveredPlanetId = null;
+        dragPointerId = null;
+        dragVelYaw = 0;
+        dragVelEl = 0;
         leftStick.x = 0;
         leftStick.y = 0;
         rightStick.x = 0;
         rightStick.y = 0;
         if (panelMesh) panelMesh.setEnabled(false);
+        if (miniPillMesh) miniPillMesh.setEnabled(false);
         if (infoMesh) infoMesh.setEnabled(false);
         if (hoverRingMesh) hoverRingMesh.setEnabled(false);
       }
@@ -991,6 +1168,16 @@ export function createSolarSystemVrController(
 
       if (dt <= 0) return;
 
+      // Inertial glide after releasing a hand/trigger drag orbit
+      if (dragPointerId === null && (Math.abs(dragVelYaw) > 0.005 || Math.abs(dragVelEl) > 0.005)) {
+        applyOrbitStep(dragVelYaw * dt, dragVelEl * dt);
+        const decay = Math.exp(-5.5 * dt);
+        dragVelYaw *= decay;
+        dragVelEl *= decay;
+        if (Math.abs(dragVelYaw) < 0.005) dragVelYaw = 0;
+        if (Math.abs(dragVelEl) < 0.005) dragVelEl = 0;
+      }
+
       const distScale = Math.max(8, Math.min(60, xrCam.position.length() * 0.42));
       if (leftStick.x !== 0 || leftStick.y !== 0) {
         const forward = xrCam.getForwardRay(1).direction;
@@ -1005,10 +1192,12 @@ export function createSolarSystemVrController(
         xrCam.position.y += -rightStick.y * distScale * 0.65 * dt;
       }
       if (rightStick.x !== 0) {
-        const rot = Quaternion.FromEulerAngles(0, rightStick.x * 1.45 * dt, 0);
+        const stickYaw = rightStick.x * 1.45 * dt;
+        const rot = Quaternion.FromEulerAngles(0, stickYaw, 0);
         xrCam.rotationQuaternion = rot.multiply(
           xrCam.rotationQuaternion ?? Quaternion.Identity(),
         );
+        orbitYawApplied += stickYaw;
       }
     });
 
@@ -1055,6 +1244,10 @@ export function createSolarSystemVrController(
       infoTexture = null;
       infoMesh?.dispose();
       infoMesh = null;
+      miniPillTexture?.dispose();
+      miniPillTexture = null;
+      miniPillMesh?.dispose();
+      miniPillMesh = null;
       panelTexture?.dispose();
       panelTexture = null;
       panelMesh?.dispose();
