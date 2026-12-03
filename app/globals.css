@@ -380,6 +380,23 @@ html.native-mobile .web-only-landing {
   animation: bumantara-home-card-in 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .animate-bumantara-card {
+    animation: none;
+  }
+}
+
+@keyframes bumantaraPromptIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 /* Hide Next.js dev indicator floating badge in bottom-left corner */
 nextjs-portal,
 #next-dev-indicator,
@@ -387,5 +404,3 @@ nextjs-portal,
 [data-nextjs-dev-overlay] {
   display: none !important;
 }
-
-

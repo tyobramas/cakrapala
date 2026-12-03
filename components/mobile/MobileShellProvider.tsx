@@ -17,7 +17,8 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { App } from "@capacitor/app";
 import { SplashScreen } from "@capacitor/splash-screen";
-import { isCapacitorNative } from "@/lib/mobile/runtime";
+import { getMobilePlatform, isCapacitorNative } from "@/lib/mobile/runtime";
+import { setNativeScreenOrientation } from "@/lib/mobile/nativeBridge";
 import {
   playSfx,
   preloadMobileAudio,
@@ -32,9 +33,6 @@ interface NativeInsetsWindow extends Window {
     bottom: number;
     left: number;
   };
-  BumantaraShell?: {
-    hideSplash?: () => void;
-  };
 }
 
 export default function MobileShellProvider() {
@@ -46,6 +44,11 @@ export default function MobileShellProvider() {
 
   useEffect(() => {
     pathnameRef.current = pathname;
+    if (!isCapacitorNative()) return;
+    const normalized = (pathname || "/").replace(/\/+$/, "") || "/";
+    if (normalized !== "/sky") {
+      void setNativeScreenOrientation("landscape");
+    }
   }, [pathname]);
 
   useEffect(() => {
@@ -80,13 +83,15 @@ export default function MobileShellProvider() {
       setAudioAppBackgrounded(!isActive);
     });
 
-    // Cross-fade native Milky Way splash cleanly AFTER React has hydrated & painted BumantaraTitleScreen
-    const splashTimer = window.setTimeout(() => {
-      requestAnimationFrame(() => {
-        (window as NativeInsetsWindow).BumantaraShell?.hideSplash?.();
-        void SplashScreen.hide({ fadeOutDuration: 420 }).catch(() => {});
+    // Release iOS launch cover immediately on first painted frame (zero artificial delay).
+    let frame = 0;
+    if (getMobilePlatform() === "ios") {
+      frame = requestAnimationFrame(() => {
+        void SplashScreen.hide({
+          fadeOutDuration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200,
+        }).catch(() => {});
       });
-    }, 320);
+    }
 
     // Sync any native displayCutout insets injected prior to hydration
     const nativeInsets = (window as NativeInsetsWindow).__CAKRAPALA_INSETS__;
@@ -134,7 +139,7 @@ export default function MobileShellProvider() {
       disposed = true;
       document.removeEventListener("pointerdown", onGlobalPointerDown);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.clearTimeout(splashTimer);
+      cancelAnimationFrame(frame);
       if (toastTimer !== null) window.clearTimeout(toastTimer);
       root.classList.remove("native-mobile");
       void listenerPromise.then((handle) => handle.remove()).catch(() => {});

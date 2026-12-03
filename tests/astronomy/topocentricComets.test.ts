@@ -6,6 +6,7 @@ import {
   parseJplSbdbCometPayload,
   type CometOrbitalElements,
 } from "@/lib/astronomy/topocentricComets";
+import { sampleCometOrbitScenePoints } from "@/lib/astronomy/solarSystemPhysics";
 import type { ObserverLocation } from "@/lib/astronomy/topocentricSky";
 
 const JAKARTA: ObserverLocation = {
@@ -194,5 +195,47 @@ describe("topocentricComets observatory-grade astrometry", () => {
     expect(Math.abs(pos.geocentricAu - 0.478)).toBeLessThan(0.002);
     expect(pos.mag).toBeLessThan(3.0);
     expect(pos.perihelionDateIso).toBe("2061-07-28");
+  });
+
+  it("samples smooth closed elliptical loops for periodic comets and bounded arcs for hyperbolic comets", () => {
+    const halley: CometOrbitalElements = {
+      id: "1p",
+      designation: "1P",
+      name: "1P/Halley",
+      orbitClass: "HTC",
+      epochJd: 2474034.5,
+      q: 0.59278,
+      e: 0.96658,
+      iDeg: 161.965,
+      omDeg: 59.392,
+      wDeg: 112.052,
+      tpJd: 2474034.22,
+      m1: 5.5,
+      k1: 8.0,
+    };
+
+    const pts = sampleCometOrbitScenePoints(halley, new Date("2061-07-29T00:00:00Z"), 38, 180);
+    expect(pts).toHaveLength(181);
+    // Closed elliptical loop starts and ends at the exact same aphelion point
+    expect(pts[0].subtract(pts[pts.length - 1]).length()).toBeLessThan(1e-5);
+
+    // Every segment step must remain smooth without multi-AU aphelion polygon jumps
+    let maxStep = 0;
+    for (let i = 1; i < pts.length; i++) {
+      maxStep = Math.max(maxStep, pts[i].subtract(pts[i - 1]).length());
+    }
+    expect(maxStep).toBeLessThan(8);
+
+    const hyp: CometOrbitalElements = {
+      ...halley,
+      id: "hyp",
+      e: 1.002,
+      q: 1.2,
+    };
+    const hypPts = sampleCometOrbitScenePoints(hyp, new Date("2026-12-01T00:00:00Z"), 38, 180);
+    expect(hypPts).toHaveLength(181);
+    for (const p of hypPts) {
+      expect(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)).toBe(true);
+    }
   });
 });

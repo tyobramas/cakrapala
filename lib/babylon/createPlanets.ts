@@ -27,6 +27,7 @@ import {
 } from "@babylonjs/core";
 
 import type { PlanetId } from "../astronomy/types";
+import { earthSunDirection } from "../astronomy/earthLighting";
 import { PLANET_DATA } from "../astronomy/planetData";
 import { getScaledBodyRadius } from "./sceneConstants";
 
@@ -45,8 +46,8 @@ export interface PlanetRig {
   moonMesh?: Mesh;
   /** Visual orbital distance for Earth's Moon around Earth (in scene units). */
   moonOrbitRadius?: number;
-  /** Optional update callback for cloud drift shader uniform. */
-  update?: (deltaDays: number) => void;
+  /** Optional update callback for cloud drift & solar ephemeris shader uniforms. */
+  update?: (deltaDays: number, date: Date, highTimeWarp?: boolean) => void;
 }
 
 export type PlanetRigMap = Map<PlanetId, PlanetRig>;
@@ -206,6 +207,8 @@ function ensurePlanetaryShadersRegistered(): void {
       uniform sampler2D uSpecTex;
       uniform sampler2D uCloudTex;
       uniform float uCloudDrift;
+      uniform vec3 uSunEarthFixed;
+      uniform float uUseWorldSun;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec2 vUv;
@@ -219,11 +222,14 @@ function ensurePlanetaryShadersRegistered(): void {
         // (paired with invertY = false so North Pole sits at +Y)
         vec2 earthUv = vec2(1.0 - vUv.x, vUv.y);
 
-        float dotNL = dot(N, L);
+        float longitude = (earthUv.x - 0.5) * 6.28318530718;
+        float latitude = (0.5 - earthUv.y) * 3.14159265359;
+        vec3 geographicNormal = vec3(cos(latitude)*cos(longitude), cos(latitude)*sin(longitude), sin(latitude));
+        float dotNL = mix(dot(geographicNormal, uSunEarthFixed), dot(N, L), uUseWorldSun);
         float dotNV = max(0.0, dot(N, V));
         float dayMask = smoothstep(-0.10, 0.16, dotNL);
         float nightMask = 1.0 - smoothstep(-0.08, 0.06, dotNL);
-        float terminator = exp(-pow((dotNL - 0.015) / 0.085, 2.0));
+        float terminator = exp(-pow(abs(dotNL) / 0.065, 2.0));
 
         vec3 dayCol = texture2D(uDayTex, earthUv).rgb;
         float waterMask = smoothstep(0.2, 0.65, texture2D(uSpecTex, earthUv).r);
@@ -309,7 +315,7 @@ export function createPlanets(scene: Scene): {
     );
     mesh.parent = tiltNode;
 
-    let updateFn: ((deltaDays: number) => void) | undefined;
+    let updateFn: ((deltaDays: number, date: Date, highTimeWarp?: boolean) => void) | undefined;
     let moonMesh: Mesh | undefined;
     let moonOrbitRadius: number | undefined;
 
@@ -365,7 +371,7 @@ export function createPlanets(scene: Scene): {
         { vertex: EARTH_SHADER_NAME, fragment: EARTH_SHADER_NAME },
         {
           attributes: ["position", "normal", "uv"],
-          uniforms: ["world", "worldViewProjection", "cameraPosition", "uCloudDrift"],
+          uniforms: ["world", "worldViewProjection", "cameraPosition", "uCloudDrift", "uSunEarthFixed", "uUseWorldSun"],
           samplers: ["uDayTex", "uNightTex", "uSpecTex", "uCloudTex"],
         }
       );
@@ -374,12 +380,21 @@ export function createPlanets(scene: Scene): {
       earthMat.setTexture("uSpecTex", specTex);
       earthMat.setTexture("uCloudTex", cloudTex);
       earthMat.setFloat("uCloudDrift", 0);
+      earthMat.setFloat("uUseWorldSun", 0);
       mesh.material = earthMat;
 
       let drift = 0;
-      updateFn = (deltaDays: number) => {
+      let lastSolarSecond = NaN;
+      updateFn = (deltaDays: number, date: Date, highTimeWarp = false) => {
+        earthMat.setFloat("uUseWorldSun", highTimeWarp ? 1 : 0);
+        const second = Math.floor(date.getTime() / 1000);
+        if (!highTimeWarp && second !== lastSolarSecond) {
+          const sun = earthSunDirection(date);
+          earthMat.setVector3("uSunEarthFixed", new Vector3(sun.x, sun.y, sun.z));
+          lastSolarSecond = second;
+        }
         // Gentle atmospheric super-rotation drift proportional to simulated time
-        drift = (drift + Math.min(deltaDays, 1.5) * 0.015) % 1;
+        drift = (drift + Math.min(Math.abs(deltaDays), 1.5) * 0.015) % 1;
         earthMat.setFloat("uCloudDrift", drift);
       };
 

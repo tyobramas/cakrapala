@@ -9,8 +9,8 @@
  *  - Automatically versioned APK / AAB output filenames (`bumantara-v<version>-b<build>.apk`)
  */
 
-export const BUMANTARA_VERSION = "1.3.2";
-export const BUMANTARA_BUILD_NUMBER = 17;
+export const BUMANTARA_VERSION = "1.4.16";
+export const BUMANTARA_BUILD_NUMBER = 34;
 
 export const BUMANTARA_VERSION_TAG = `v${BUMANTARA_VERSION}`;
 export const BUMANTARA_VERSION_LABEL = `v${BUMANTARA_VERSION} · BUILD ${BUMANTARA_BUILD_NUMBER}`;

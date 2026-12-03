@@ -23,6 +23,7 @@ import { SATELLITE_CATALOG, type SatelliteInfo } from "@/lib/satellites/satellit
 import { apiFetch } from "@/lib/mobile/apiClient";
 import { getCurrentPositionCrossPlatform } from "@/lib/mobile/nativeBridge";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
+import { earthSunDirection } from "@/lib/astronomy/earthLighting";
 import { CURRENT_ISS_CREW } from "@/lib/iss/issService";
 import {
   propagateSatelliteLive,
@@ -313,6 +314,12 @@ export default function SatelliteObservatoryConsole() {
   const lighting = liveState?.lighting ?? "sunlit";
   const footprintKm = liveState?.footprintKm ?? 4500;
   const obs = liveState?.observer;
+  const fallbackSun = useMemo(
+    () => (liveState ? null : earthSunDirection(new Date())),
+    [liveState],
+  );
+  const effectiveSolarLat = liveState?.solarLatDeg ?? fallbackSun?.solarLatDeg ?? 0;
+  const effectiveSolarLon = liveState?.solarLonDeg ?? fallbackSun?.solarLonDeg ?? 0;
 
   const isCrewedStation = selectedId === "iss" || selectedId === "tiangong";
 
@@ -334,8 +341,8 @@ export default function SatelliteObservatoryConsole() {
             futureOrbit={groundTrack.futureOrbit}
             userLat={observer.lat}
             userLon={observer.lon}
-            solarLatDeg={liveState?.solarLatDeg ?? 0}
-            solarLonDeg={liveState?.solarLonDeg ?? 0}
+            solarLatDeg={effectiveSolarLat}
+            solarLonDeg={effectiveSolarLon}
           />
         ) : (
           <SatelliteGroundTrack2D
@@ -346,8 +353,8 @@ export default function SatelliteObservatoryConsole() {
             longitude={lon}
             altitudeKm={altKm}
             lighting={lighting}
-            solarLatDeg={liveState?.solarLatDeg ?? 0}
-            solarLonDeg={liveState?.solarLonDeg ?? 0}
+            solarLatDeg={effectiveSolarLat}
+            solarLonDeg={effectiveSolarLon}
             pastTrail={groundTrack.pastTrail}
             futureOrbit={groundTrack.futureOrbit}
             observerLat={observer.lat}

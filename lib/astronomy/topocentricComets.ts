@@ -386,6 +386,10 @@ export function solveHeliocentricCometEqj(
   const dtDays = jdTT - el.tpJd;
   const { xOrb, yOrb } = solvePerifocalPositionAu(el.q, el.e, dtDays);
 
+  return perifocalToEqj(el, xOrb, yOrb);
+}
+
+export function perifocalToEqj(el: CometOrbitalElements, xOrb: number, yOrb: number) {
   const om = el.omDeg * DEG2RAD;
   const w = el.wDeg * DEG2RAD;
   const inc = el.iDeg * DEG2RAD;

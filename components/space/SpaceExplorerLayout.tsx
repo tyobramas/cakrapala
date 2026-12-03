@@ -10,7 +10,7 @@
  * - Desktop Web (`Cakrapala`): Preserves the classic full desktop layout with zero regression.
  */
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
@@ -18,6 +18,8 @@ import SceneToolbar from "./SceneToolbar";
 import PlanetInfoPanel from "./PlanetInfoPanel";
 import SolarChronoAndDistanceModal from "./SolarChronoAndDistanceModal";
 import SkyHudFrame from "@/components/sky/SkyHudFrame";
+import mobileStyles from "@/components/sky/SkyMobileControls.module.css";
+import { SkyRasterIcon } from "@/components/sky/SkyRasterIcon";
 import type {
   SolarSystemSceneHandle,
   EphemerisSnapshot,
@@ -40,13 +42,14 @@ import {
   TelemetryBackIcon,
   FlightGuideIcon,
   ReticleCloseIcon,
-  CelestialBodiesIcon,
+  EpochResetIcon,
   VisorShowHudIcon,
 } from "@/components/mobile/BumantaraSpaceIcons";
 import { CometOrbitIcon } from "@/components/sky/SkyPremiumIcons";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
 import { triggerLightHaptic } from "@/lib/mobile/nativeBridge";
+import { useWebXrAvailability } from "@/lib/vr/webxr";
 
 const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 
@@ -62,6 +65,8 @@ const SolarSystemScene = dynamic(() => import("./SolarSystemScene"), {
   ),
 });
 
+type SolarMobilePopover = null | "menu" | "layers" | "time" | "bodies" | "controls";
+
 function formatSimDate(d: Date): string {
   const iso = d.toISOString();
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
@@ -76,29 +81,50 @@ export default function SpaceExplorerLayout() {
     Record<string, LivePlanetTelemetry>
   >({});
   const [showControlsHint, setShowControlsHint] = useState(false);
-  const [isBodiesDrawerOpen, setIsBodiesDrawerOpen] = useState(false);
+  const [mobilePopover, setMobilePopover] = useState<SolarMobilePopover>(null);
+  const [bodyQuery, setBodyQuery] = useState("");
   const [viewMode, setViewMode] = useState(false);
+  const [hasUsedImmersiveMode, setHasUsedImmersiveMode] = useState(false);
+  const [showRestoreHint, setShowRestoreHint] = useState(false);
   const [chronoModal, setChronoModal] = useState<{
     open: boolean;
     tab: "chrono" | "distance";
   }>({ open: false, tab: "chrono" });
 
   const [isPaused, setIsPaused] = useState(false);
-  const [timePresetId, setTimePresetId] = useState<SolarTimePresetId>("3d");
-  const overviewPresetRef = useRef<SolarTimePresetId>("3d");
+  const [timePresetId, setTimePresetId] = useState<SolarTimePresetId>("live");
+  const overviewPresetRef = useRef<SolarTimePresetId>("live");
   const [showOrbits, setShowOrbits] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [showComets, setShowComets] = useState(true);
   const [cometCatalog, setCometCatalog] = useState<CometOrbitalElements[]>(
     () => readCachedCometCatalog()?.comets ?? [],
   );
+  // Keep the body chooser, hit targets and rendered orbits on one catalog subset.
+  const visibleComets = useMemo(() => cometCatalog.slice(0, 10), [cometCatalog]);
   const [selectedCometId, setSelectedCometId] = useState<string | null>(null);
   const cometEpochYearRef = useRef<number>(new Date().getUTCFullYear());
 
   const [selectedPlanetId, setSelectedPlanetId] = useState<PlanetId | null>(
     null
   );
+  const { isSupported: isVrSupported } = useWebXrAvailability();
+  const [isInVr, setIsInVr] = useState(false);
+  const [vrError, setVrError] = useState<string | null>(null);
   const sceneRef = useRef<SolarSystemSceneHandle | null>(null);
+
+  const handleToggleVr = useCallback(async () => {
+    setVrError(null);
+    try {
+      if (isInVr) {
+        await sceneRef.current?.exitVr();
+      } else {
+        await sceneRef.current?.enterVr();
+      }
+    } catch {
+      setVrError("Unable to start WebXR session on this browser.");
+    }
+  }, [isInVr]);
 
   const activePreset =
     SOLAR_TIME_PRESETS.find((p) => p.id === timePresetId) ??
@@ -108,9 +134,8 @@ export default function SpaceExplorerLayout() {
     const year = targetDate.getUTCFullYear();
     cometEpochYearRef.current = year;
     const cached = readCachedCometCatalog(targetDate);
-    if (cached && cached.comets.length > 0) {
-      setCometCatalog(cached.comets);
-    }
+    setSelectedCometId(null);
+    setCometCatalog(cached?.comets ?? []);
     const snap = await fetchOfficialCometCatalog(targetDate, false);
     if (snap && snap.comets.length > 0 && cometEpochYearRef.current === year) {
       setCometCatalog(snap.comets);
@@ -120,7 +145,7 @@ export default function SpaceExplorerLayout() {
   useEffect(() => {
     let active = true;
     void fetchOfficialCometCatalog(new Date(), false).then((snap) => {
-      if (active && snap && snap.comets.length > 0) {
+      if (active && snap && snap.comets.length > 0 && cometEpochYearRef.current === snap.epochYear) {
         setCometCatalog(snap.comets);
       }
     });
@@ -197,7 +222,7 @@ export default function SpaceExplorerLayout() {
   }, []);
 
   const handleCometSelected = useCallback((cometId: string | null) => {
-    setIsBodiesDrawerOpen(false);
+    setMobilePopover(null);
     setSelectedPlanetId(null);
     setSelectedCometId(cometId);
     if (cometId) {
@@ -209,7 +234,7 @@ export default function SpaceExplorerLayout() {
   }, []);
 
   const handlePlanetSelected = useCallback((planetId: PlanetId | null) => {
-    setIsBodiesDrawerOpen(false);
+    setMobilePopover(null);
     setSelectedCometId(null);
     setSelectedPlanetId((prev) => {
       if (planetId && !prev) {
@@ -228,6 +253,7 @@ export default function SpaceExplorerLayout() {
 
   const handleDeselectPlanet = useCallback(() => {
     setSelectedPlanetId(null);
+    setSelectedCometId(null);
     setTimePresetId(overviewPresetRef.current);
     sceneRef.current?.deselectPlanet();
   }, []);
@@ -241,6 +267,12 @@ export default function SpaceExplorerLayout() {
   }, []);
 
   useEffect(() => {
+    if (!showRestoreHint) return;
+    const t = window.setTimeout(() => setShowRestoreHint(false), 3200);
+    return () => window.clearTimeout(t);
+  }, [showRestoreHint]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
@@ -249,12 +281,19 @@ export default function SpaceExplorerLayout() {
         return;
       }
       if (e.key === "Escape") {
+        if (chronoModal.open) {
+          setChronoModal((prev) => ({ ...prev, open: false }));
+          return;
+        }
         if (viewMode) {
           setViewMode(false);
           return;
         }
+        if (mobilePopover !== null) {
+          setMobilePopover(null);
+          return;
+        }
         setShowControlsHint(false);
-        setIsBodiesDrawerOpen(false);
         handleDeselectPlanet();
       } else if (e.code === "Space") {
         e.preventDefault();
@@ -270,7 +309,9 @@ export default function SpaceExplorerLayout() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    chronoModal.open,
     viewMode,
+    mobilePopover,
     handleDeselectPlanet,
     handleTogglePause,
     handleZoomIn,
@@ -280,14 +321,19 @@ export default function SpaceExplorerLayout() {
 
   useEffect(() => {
     const onNativeBack = (e: Event) => {
+      if (chronoModal.open) {
+        e.preventDefault();
+        setChronoModal((prev) => ({ ...prev, open: false }));
+        return;
+      }
       if (viewMode) {
         e.preventDefault();
         setViewMode(false);
         return;
       }
-      if (isBodiesDrawerOpen) {
+      if (mobilePopover !== null) {
         e.preventDefault();
-        setIsBodiesDrawerOpen(false);
+        setMobilePopover(null);
         return;
       }
       if (showControlsHint) {
@@ -295,7 +341,7 @@ export default function SpaceExplorerLayout() {
         setShowControlsHint(false);
         return;
       }
-      if (selectedPlanetId) {
+      if (selectedPlanetId || selectedCometId) {
         e.preventDefault();
         handleDeselectPlanet();
       }
@@ -303,10 +349,12 @@ export default function SpaceExplorerLayout() {
     window.addEventListener("cakrapala:back", onNativeBack);
     return () => window.removeEventListener("cakrapala:back", onNativeBack);
   }, [
+    chronoModal.open,
     viewMode,
-    isBodiesDrawerOpen,
+    mobilePopover,
     showControlsHint,
     selectedPlanetId,
+    selectedCometId,
     handleDeselectPlanet,
   ]);
 
@@ -326,125 +374,109 @@ export default function SpaceExplorerLayout() {
     ? computeInterBodyDistance("earth", `comet:${selectedComet.id}`, simDate, cometCatalog)
     : null;
 
+  const normalizedBodyQuery = bodyQuery.trim().toLowerCase();
+  const showSunRow =
+    !normalizedBodyQuery ||
+    "sun".includes(normalizedBodyQuery) ||
+    "star".includes(normalizedBodyQuery);
+  const filteredPlanets = useMemo(
+    () =>
+      normalizedBodyQuery
+        ? PLANET_DATA.filter((p) =>
+            p.name.toLowerCase().includes(normalizedBodyQuery),
+          )
+        : PLANET_DATA,
+    [normalizedBodyQuery],
+  );
+  const filteredComets = useMemo(
+    () =>
+      normalizedBodyQuery
+        ? visibleComets.filter((c) =>
+            c.name.toLowerCase().includes(normalizedBodyQuery),
+          )
+        : visibleComets,
+    [normalizedBodyQuery, visibleComets],
+  );
+  const activeLayersCount =
+    (showOrbits ? 1 : 0) + (showLabels ? 1 : 0) + (showComets ? 1 : 0);
+  const isLiveRunning = timePresetId === "live" && !isPaused;
+
   return (
-    <div className="relative flex h-[100dvh] w-screen flex-col justify-between overflow-hidden bg-[#01030a] font-sans text-slate-100 select-none">
-      {/* ── 1. Top Header Bar (Mobile Chamfered Flight-Deck vs Desktop Luxury Bar) ── */}
-      {!viewMode && (
+    <div
+      className={`${isMobileHud ? mobileStyles.viewport : ""} relative flex h-[100dvh] w-screen flex-col justify-between overflow-hidden bg-[#01030a] font-sans text-slate-100 select-none`}
+    >
+      {/* ── 1. Top Header Bar (Mobile Unified Sky-Map HUD vs Desktop Luxury Bar) ── */}
+      {!viewMode && isMobileHud && (
+        <header className={mobileStyles.header}>
+          <Link
+            href="/"
+            onClick={() => void triggerLightHaptic()}
+            aria-label="Back to Home"
+            title="Back to Home"
+            className={mobileStyles.control}
+          >
+            <SkyRasterIcon name="back" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              void triggerLightHaptic();
+              setMobilePopover((prev) => (prev === "bodies" ? null : "bodies"));
+            }}
+            aria-expanded={mobilePopover === "bodies"}
+            title="Select Sun, Planet, or Comet"
+            className={`${mobileStyles.control} ${mobileStyles.location} min-w-0 text-sm`}
+          >
+            {selectedPlanetId && (
+              <span className="h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full border border-[#e8c682]/45">
+                <img
+                  src={`/textures/planets/${selectedPlanetId}.jpg`}
+                  alt={selectedPlanetId}
+                  className="h-full w-full object-cover"
+                />
+              </span>
+            )}
+            <span className="truncate">
+              {selectedComet
+                ? selectedComet.name
+                : detailedPlanet
+                  ? detailedPlanet.name
+                  : "Solar System"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void triggerLightHaptic();
+              setMobilePopover(null);
+              setChronoModal({ open: true, tab: "chrono" });
+            }}
+            aria-label={`Open Epoch Date & Time: ${simDateStr || "Live UTC"}`}
+            title="Open Custom Epoch Date & Distance Calculator"
+            className={`${mobileStyles.control} shrink-0 font-mono text-xs whitespace-nowrap tabular-nums`}
+          >
+            <span className={mobileStyles.status} data-live={isLiveRunning} />
+            <span>{simDateStr || "Syncing UTC…"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void triggerLightHaptic();
+              setMobilePopover(null);
+              handleResetCamera();
+            }}
+            aria-label="Reset camera to heliocentric overview"
+            title="Reset Camera Overview"
+            className={mobileStyles.control}
+          >
+            <EpochResetIcon className="h-[19px] w-[19px]" />
+          </button>
+        </header>
+      )}
+
+      {!viewMode && !isMobileHud && (
         <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-2.5 pt-2 px-safe pt-safe sm:px-3 sm:pt-2.5">
-          {isMobileHud ? (
-            <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
-              {/* Top-Left: Chamfered Back + Brand Capsule */}
-              <SkyHudFrame chamferPx={9} className="h-9 shrink-0">
-                <div className="flex h-full items-center pr-3 pl-1">
-                  <Link
-                    href="/"
-                    onClick={() => void triggerLightHaptic()}
-                    aria-label="Back to Home"
-                    title="Back to Home"
-                    className="group inline-flex h-7 w-7 items-center justify-center text-slate-100 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
-                  >
-                    <TelemetryBackIcon className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
-                  </Link>
-                  <span className="mx-1 h-3.5 w-px bg-sky-200/20" />
-                  <div className="flex items-center gap-1.5 pl-0.5">
-                    <Image
-                      src="/bumantara-icon.jpg"
-                      alt="Bumantara"
-                      width={20}
-                      height={20}
-                      className="h-5 w-5 rounded-full object-cover ring-1 ring-sky-300/45"
-                    />
-                    <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-medium tracking-[0.18em] text-white/95">
-                      SOLAR SYSTEM
-                    </span>
-                  </div>
-                </div>
-              </SkyHudFrame>
-
-              {/* Center: Single Slim Telemetry & Epoch Bar */}
-              <SkyHudFrame
-                chamferPx={9}
-                tone="cyan"
-                accentNotches
-                className="h-9 min-w-0"
-              >
-                <div className="flex h-full items-center gap-2 px-3 font-mono text-[9.5px]">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      detailedPlanet
-                        ? "bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.85)]"
-                        : timePresetId === "live"
-                          ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-                          : "bg-sky-300/85"
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setChronoModal({ open: true, tab: "chrono" });
-                    }}
-                    className="flex cursor-pointer items-center gap-1.5 text-left hover:opacity-90 active:scale-95"
-                    title="Open Custom Date & Distance Calculator"
-                  >
-                    <span className="truncate font-medium tracking-[0.16em] text-white uppercase">
-                      {selectedComet
-                        ? selectedComet.name
-                        : detailedPlanet
-                          ? detailedPlanet.name
-                          : "Heliocentric"}
-                    </span>
-                    <span className="hidden text-white/20 sm:inline">·</span>
-                    <span className="hidden truncate text-slate-300 tabular-nums sm:inline">
-                      {selectedComet && selectedCometSunDist
-                        ? `${selectedCometSunDist.distanceAu.toFixed(2)} AU`
-                        : detailedPlanet && activeTelemetry
-                          ? `${activeTelemetry.distanceAU.toFixed(3)} AU · ${activeTelemetry.velocityKmS.toFixed(1)} km/s`
-                          : simDateStr || "VSOP87 · J2000"}
-                    </span>
-                  </button>
-                  {timePresetId !== "live" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void triggerLightHaptic();
-                        handleSyncToNow();
-                      }}
-                      className="ml-0.5 shrink-0 cursor-pointer border border-sky-300/35 bg-sky-400/16 px-2 py-0.5 text-[8.5px] font-semibold tracking-[0.14em] text-sky-100 uppercase transition-colors hover:bg-sky-400/28 active:scale-95"
-                      title="Sync to real-time UTC"
-                    >
-                      Live
-                    </button>
-                  )}
-                </div>
-              </SkyHudFrame>
-
-              {/* Top-Right: Controls Guide Trigger */}
-              <SkyHudFrame
-                chamferPx={8}
-                tone={showControlsHint ? "cyan" : "default"}
-                className="h-9 w-9 shrink-0"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    void triggerLightHaptic();
-                    setShowControlsHint((v) => !v);
-                  }}
-                  aria-label="Navigation Controls Guide"
-                  title="Camera & Gesture Controls"
-                  className="flex h-full w-full cursor-pointer items-center justify-center text-sky-200 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
-                >
-                  {showControlsHint ? (
-                    <ReticleCloseIcon className="h-4 w-4" />
-                  ) : (
-                    <FlightGuideIcon className="h-4 w-4" />
-                  )}
-                </button>
-              </SkyHudFrame>
-            </div>
-          ) : (
-            <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
+          <div className="pointer-events-auto flex w-full items-center justify-between gap-2">
               {/* Desktop Web Top-Left Corner */}
               <div className="flex h-10 shrink-0 items-center rounded-full border border-white/[0.12] bg-[#030714]/76 p-1 pr-3.5 backdrop-blur-2xl shadow-[0_8px_28px_rgba(0,0,0,0.45)] lg:h-8 lg:p-0.5 lg:pr-3">
                 <Link
@@ -543,76 +575,42 @@ export default function SpaceExplorerLayout() {
                 </button>
               </div>
             </div>
-          )}
 
-          {/* Controls Guide Popover */}
+          {/* Desktop Controls Guide Popover */}
           {showControlsHint && (
             <div className="pointer-events-auto absolute top-13 right-3 z-50 w-72">
-              {isMobileHud ? (
-                <SkyHudFrame chamferPx={12} tone="cyan" density="frosted" accentNotches>
-                  <div className="w-full p-3.5 text-xs">
-                    <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
-                      <span className="font-mono text-[10px] font-medium tracking-[0.22em] text-sky-200 uppercase">
-                        Flight Controls
-                      </span>
-                      <span className="font-mono text-[9px] text-slate-400">
-                        TOUCH GESTURES
-                      </span>
-                    </div>
-                    <ul className="space-y-1.5 text-[11px] text-slate-300">
-                      <li className="flex justify-between gap-2">
-                        <span className="text-slate-400">Orbit / Rotate</span>
-                        <span className="font-mono text-white/90">1 Finger Drag</span>
-                      </li>
-                      <li className="flex justify-between gap-2">
-                        <span className="text-slate-400">Zoom</span>
-                        <span className="font-mono text-white/90">Pinch In / Out</span>
-                      </li>
-                      <li className="flex justify-between gap-2">
-                        <span className="text-slate-400">Pan / Move</span>
-                        <span className="font-mono text-white/90">2 Finger Drag</span>
-                      </li>
-                      <li className="flex justify-between gap-2">
-                        <span className="text-slate-400">Focus World</span>
-                        <span className="font-mono text-white/90">Tap Planet / Bodies</span>
-                      </li>
-                    </ul>
-                  </div>
-                </SkyHudFrame>
-              ) : (
-                <div className="rounded-2xl border border-white/12 bg-[#040814]/88 p-4 text-xs backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.75)]">
-                  <div className="mb-2.5 flex items-center justify-between border-b border-white/10 pb-2">
-                    <span className="font-mono text-[10px] font-medium tracking-[0.22em] text-white/90 uppercase">
-                      Camera Controls
-                    </span>
-                    <span className="font-mono text-[9px] text-slate-400">
-                      MOUSE · TOUCH
-                    </span>
-                  </div>
-                  <ul className="space-y-2 text-[11px] text-slate-300">
-                    <li className="flex justify-between gap-2">
-                      <span className="text-slate-400">Orbit / Rotate</span>
-                      <span className="font-mono text-white/90">Left Drag · 1 Finger</span>
-                    </li>
-                    <li className="flex justify-between gap-2">
-                      <span className="text-slate-400">Zoom</span>
-                      <span className="font-mono text-white/90">Scroll · Pinch</span>
-                    </li>
-                    <li className="flex justify-between gap-2">
-                      <span className="text-slate-400">Pan / Move</span>
-                      <span className="font-mono text-white/90">Right Drag · 2 Fingers</span>
-                    </li>
-                    <li className="flex justify-between gap-2">
-                      <span className="text-slate-400">Focus World</span>
-                      <span className="font-mono text-white/90">Click / Tap Planet</span>
-                    </li>
-                    <li className="flex justify-between gap-2">
-                      <span className="text-slate-400">Shortcuts</span>
-                      <span className="font-mono text-white/90">Space · R · Esc</span>
-                    </li>
-                  </ul>
+              <div className="rounded-2xl border border-white/12 bg-[#040814]/88 p-4 text-xs backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.75)]">
+                <div className="mb-2.5 flex items-center justify-between border-b border-white/10 pb-2">
+                  <span className="font-mono text-[10px] font-medium tracking-[0.22em] text-white/90 uppercase">
+                    Camera Controls
+                  </span>
+                  <span className="font-mono text-[9px] text-slate-400">
+                    MOUSE · TOUCH
+                  </span>
                 </div>
-              )}
+                <ul className="space-y-2 text-[11px] text-slate-300">
+                  <li className="flex justify-between gap-2">
+                    <span className="text-slate-400">Orbit / Rotate</span>
+                    <span className="font-mono text-white/90">Left Drag · 1 Finger</span>
+                  </li>
+                  <li className="flex justify-between gap-2">
+                    <span className="text-slate-400">Zoom</span>
+                    <span className="font-mono text-white/90">Scroll · Pinch</span>
+                  </li>
+                  <li className="flex justify-between gap-2">
+                    <span className="text-slate-400">Pan / Move</span>
+                    <span className="font-mono text-white/90">Right Drag · 2 Fingers</span>
+                  </li>
+                  <li className="flex justify-between gap-2">
+                    <span className="text-slate-400">Focus World</span>
+                    <span className="font-mono text-white/90">Click / Tap Planet</span>
+                  </li>
+                  <li className="flex justify-between gap-2">
+                    <span className="text-slate-400">Shortcuts</span>
+                    <span className="font-mono text-white/90">Space · R · Esc</span>
+                  </li>
+                </ul>
+              </div>
             </div>
           )}
         </header>
@@ -624,217 +622,45 @@ export default function SpaceExplorerLayout() {
           ref={sceneRef}
           isPaused={isPaused}
           daysPerSecond={activePreset.daysPerSec}
+          timePresetId={timePresetId}
           showOrbits={showOrbits}
           showLabels={showLabels}
           showComets={showComets}
-          comets={cometCatalog}
+          comets={visibleComets}
+          selectedCometId={selectedCometId}
           selectedPlanetId={selectedPlanetId}
+          simDateStr={simDateStr}
+          activeTelemetry={activeTelemetry}
           onPlanetSelected={handlePlanetSelected}
           onCometSelected={handleCometSelected}
           onEphemerisUpdate={handleEphemerisUpdate}
+          onVrTogglePause={handleTogglePause}
+          onVrTimePresetChange={handleTimePresetChange}
+          onVrToggleOrbits={handleToggleOrbits}
+          onVrToggleLabels={handleToggleLabels}
+          onVrToggleComets={handleToggleComets}
+          onVrResetOverview={handleResetCamera}
+          onVrStateChange={setIsInVr}
         />
       </div>
 
-      {/* ── 3A. Mobile Collapsible Left "Bodies" Edge Drawer ─────────────── */}
-      {isMobileHud && !viewMode && (
-        <>
-          {isBodiesDrawerOpen && (
-            <div
-              onClick={() => setIsBodiesDrawerOpen(false)}
-              className="fixed inset-0 z-25 bg-black/25"
-              aria-hidden="true"
-            />
+      {/* Conditional WebXR Enter VR trigger — ONLY shown on WebXR-capable headsets (e.g. Meta Quest Browser) */}
+      {isVrSupported && !isInVr && !viewMode && (
+        <div className="pointer-events-auto fixed bottom-18 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-20">
+          <button
+            type="button"
+            onClick={() => void handleToggleVr()}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e8c682]/60 bg-[#040915]/88 px-5 py-2.5 font-mono text-xs font-semibold tracking-[0.18em] text-[#f6e4bc] uppercase shadow-[0_14px_36px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(232,198,130,0.3)] backdrop-blur-xl transition-all hover:bg-[#e8c682]/22 active:scale-95"
+          >
+            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+            <span>Enter VR</span>
+          </button>
+          {vrError && (
+            <span className="rounded-full bg-black/80 px-3 py-1 font-mono text-[10px] text-amber-200">
+              {vrError}
+            </span>
           )}
-
-          <div className="pointer-events-none fixed top-1/2 left-2.5 z-30 -translate-y-1/2 pl-safe">
-            {!isBodiesDrawerOpen ? (
-              <div className="pointer-events-auto">
-                <SkyHudFrame
-                  chamferPx={9}
-                  tone={selectedPlanetId ? "cyan" : "default"}
-                  accentNotches
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setIsBodiesDrawerOpen(true);
-                    }}
-                    aria-label="Open Celestial Bodies Selector"
-                    title="Select Sun or Planet"
-                    className="flex cursor-pointer flex-col items-center gap-1.5 px-2 py-2.5 text-sky-200 transition-colors hover:bg-sky-400/12 hover:text-white active:scale-95"
-                  >
-                    {selectedPlanetId ? (
-                      <div className="h-5 w-5 overflow-hidden rounded-full border border-sky-300/60">
-                        <img
-                          src={`/textures/planets/${selectedPlanetId}.jpg`}
-                          alt={selectedPlanetId}
-                          className="h-full w-full object-cover"
-                        />
-                      </div>
-                    ) : (
-                      <CelestialBodiesIcon className="h-4.5 w-4.5" />
-                    )}
-                    <span className="font-mono text-[8px] font-semibold tracking-[0.2em] uppercase [writing-mode:vertical-rl]">
-                      Bodies
-                    </span>
-                  </button>
-                </SkyHudFrame>
-              </div>
-            ) : (
-              <div className="pointer-events-auto w-46">
-                <SkyHudFrame
-                  chamferPx={12}
-                  tone="cyan"
-                  density="frosted"
-                  accentNotches
-                >
-                  <aside
-                    aria-label="Celestial Bodies Navigation"
-                    className="flex max-h-[70dvh] w-full flex-col p-2.5"
-                  >
-                    <div className="mb-1.5 flex items-center justify-between border-b border-white/[0.08] px-1 pb-1.5">
-                      <span className="font-mono text-[9px] font-semibold tracking-[0.22em] text-sky-200 uppercase">
-                        Bodies
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {selectedPlanetId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void triggerLightHaptic();
-                              handleDeselectPlanet();
-                              setIsBodiesDrawerOpen(false);
-                            }}
-                            className="cursor-pointer border border-sky-300/35 bg-sky-400/14 px-1.5 py-0.5 font-mono text-[8.5px] tracking-[0.12em] text-sky-100 uppercase active:scale-95"
-                          >
-                            All
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setIsBodiesDrawerOpen(false)}
-                          aria-label="Close Bodies Drawer"
-                          className="flex h-6 w-6 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.04] text-slate-300 hover:text-white active:scale-90"
-                        >
-                          <ReticleCloseIcon className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-0.5 overflow-y-auto pr-0.5">
-                      {/* Sun */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void triggerLightHaptic();
-                          handlePlanetSelected("sun");
-                        }}
-                        className={`flex cursor-pointer items-center justify-between px-2 py-1.5 text-left transition-all active:scale-[0.98] ${
-                          selectedPlanetId === "sun"
-                            ? "border border-sky-300/45 bg-sky-400/18 text-white"
-                            : "border border-transparent text-slate-200 hover:bg-white/[0.06]"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <div className="h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full border border-amber-300/55">
-                            <img
-                              src="/textures/planets/sun.jpg"
-                              alt="Sun"
-                              className="h-full w-full object-cover"
-                            />
-                          </div>
-                          <span className="text-[11px] font-medium">Sun</span>
-                        </div>
-                        <span className="font-mono text-[8.5px] text-amber-300/80 uppercase">
-                          G2V
-                        </span>
-                      </button>
-
-                      {/* 8 Planets */}
-                      {PLANET_DATA.map((planet) => {
-                        const active = selectedPlanetId === planet.id;
-                        const liveAu = liveTelemetry[planet.id]?.distanceAU;
-                        const displayAu = liveAu ?? planet.realSemiMajorAxisAU;
-                        return (
-                          <button
-                            key={planet.id}
-                            type="button"
-                            onClick={() => {
-                              void triggerLightHaptic();
-                              handlePlanetSelected(planet.id);
-                            }}
-                            className={`flex cursor-pointer items-center justify-between px-2 py-1.5 text-left transition-all active:scale-[0.98] ${
-                              active
-                                ? "border border-sky-300/45 bg-sky-400/18 text-white"
-                                : "border border-transparent text-slate-200 hover:bg-white/[0.06]"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <div className="h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full border border-white/25">
-                                <img
-                                  src={`/textures/planets/${planet.id}.jpg`}
-                                  alt={planet.name}
-                                  className="h-full w-full object-cover"
-                                />
-                              </div>
-                              <span className="text-[11px] font-medium">
-                                {planet.name}
-                              </span>
-                            </div>
-                            <span className="font-mono text-[8.5px] text-slate-400 tabular-nums">
-                              {displayAu >= 10
-                                ? displayAu.toFixed(1)
-                                : displayAu.toFixed(2)}{" "}
-                              AU
-                            </span>
-                          </button>
-                        );
-                      })}
-
-                      {/* Active NASA/JPL 3D Comets */}
-                      {cometCatalog.length > 0 && (
-                        <>
-                          <div className="mt-1.5 mb-0.5 border-t border-white/[0.08] px-1.5 pt-1.5 font-mono text-[8.5px] tracking-[0.18em] text-cyan-200/80 uppercase">
-                            JPL Comets ({Math.min(10, cometCatalog.length)})
-                          </div>
-                          {cometCatalog.slice(0, 8).map((c) => {
-                            const active = selectedCometId === c.id;
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => {
-                                  void triggerLightHaptic();
-                                  handleCometSelected(c.id);
-                                }}
-                                className={`flex cursor-pointer items-center justify-between px-2 py-1.5 text-left transition-all active:scale-[0.98] ${
-                                  active
-                                    ? "border border-cyan-300/45 bg-cyan-400/18 text-white"
-                                    : "border border-transparent text-slate-200 hover:bg-white/[0.06]"
-                                }`}
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <CometOrbitIcon className="h-4 w-4 shrink-0" />
-                                  <span className="truncate text-[10.5px] font-medium">
-                                    {c.name}
-                                  </span>
-                                </div>
-                                <span className="shrink-0 font-mono text-[8.5px] text-cyan-200/80 tabular-nums">
-                                  q {c.q.toFixed(2)}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </>
-                      )}
-                    </div>
-                  </aside>
-                </SkyHudFrame>
-              </div>
-            )}
-          </div>
-        </>
+        </div>
       )}
 
       {/* ── 3B. Desktop Web Responsive Planet Controls (Zero Web Regression) ── */}
@@ -970,9 +796,9 @@ export default function SpaceExplorerLayout() {
               {cometCatalog.length > 0 && (
                 <>
                   <div className="mt-2 mb-0.5 border-t border-white/[0.08] px-2 pt-2 font-mono text-[8.5px] tracking-[0.2em] text-cyan-200/80 uppercase">
-                    JPL Comets ({Math.min(10, cometCatalog.length)})
+                    JPL Comets ({visibleComets.length})
                   </div>
-                  {cometCatalog.slice(0, 6).map((c) => (
+                  {visibleComets.map((c) => (
                     <button
                       key={c.id}
                       type="button"
@@ -1011,60 +837,789 @@ export default function SpaceExplorerLayout() {
 
       {/* Selected 3D Comet Telemetry Inspector */}
       {!viewMode && selectedComet && !selectedPlanetId && (
-        <aside className="pointer-events-auto fixed right-3 bottom-16 z-35 w-[min(92vw,310px)] sm:right-5 sm:bottom-20">
-          <SkyHudFrame chamferPx={12} tone="cyan" density="frosted" accentNotches>
-            <div className="p-3.5 text-slate-100">
-              <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2">
-                <div className="flex items-center gap-2">
-                  <CometOrbitIcon className="h-5 w-5 shrink-0" />
-                  <div>
-                    <span className="block font-mono text-[9px] tracking-[0.18em] text-cyan-300 uppercase">
+        isMobileHud ? (
+          <aside
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`${mobileStyles.targetPanel} pointer-events-auto inset-x-3 z-40 flex`}
+          >
+            <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#030710]/88 text-slate-100 shadow-[0_24px_56px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-6 h-[1.5px] w-16 bg-gradient-to-r from-[#e8c682] to-transparent opacity-90"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-6 bottom-0 h-[1.5px] w-16 bg-gradient-to-l from-[#e8c682]/75 to-transparent opacity-90"
+              />
+              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.08] px-4 pt-3.5 pb-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <CometOrbitIcon className="h-5 w-5 shrink-0 text-[#e8c682]" />
+                  <div className="min-w-0">
+                    <span className="block font-mono text-[9.5px] font-medium tracking-[0.18em] text-[#e8c682] uppercase">
                       NASA/JPL Comet · {selectedComet.orbitClass}
                     </span>
-                    <h3 className="text-sm font-semibold text-white">{selectedComet.name}</h3>
+                    <h3 className="mt-0.5 break-words font-[family-name:var(--font-orbitron)] text-[14px] leading-snug font-normal tracking-[0.10em] text-white uppercase">
+                      {selectedComet.name}
+                    </h3>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleCometSelected(null)}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.05] text-slate-300 hover:text-white"
+                  aria-label="Close comet details"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    handleCometSelected(null);
+                  }}
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/14 bg-white/[0.05] text-slate-300 transition-colors hover:border-[#e8c682]/45 hover:text-white active:scale-90"
                 >
-                  <ReticleCloseIcon className="h-3.5 w-3.5" />
+                  <SkyRasterIcon name="close" />
                 </button>
               </div>
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[10.5px]">
-                <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
-                  <span className="block text-[8.5px] text-slate-400 uppercase">Sun Distance</span>
-                  <strong className="text-white tabular-nums">
-                    {selectedCometSunDist ? `${selectedCometSunDist.distanceAu.toFixed(3)} AU` : "—"}
-                  </strong>
+              <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                <div className="grid grid-cols-2 gap-2 font-mono text-[10.5px]">
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">
+                      Sun Distance
+                    </span>
+                    <strong className="mt-0.5 block text-white tabular-nums">
+                      {selectedCometSunDist ? `${selectedCometSunDist.distanceAu.toFixed(3)} AU` : "—"}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-[#e8c682]/22 bg-[#e8c682]/[0.05] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-[#e8c682]/85 uppercase">
+                      Earth Range
+                    </span>
+                    <strong className="mt-0.5 block text-[#f6e4bc] tabular-nums">
+                      {selectedCometEarthDist
+                        ? `${selectedCometEarthDist.distanceAu.toFixed(3)} AU`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">
+                      Perihelion (q)
+                    </span>
+                    <strong className="mt-0.5 block text-white tabular-nums">
+                      {selectedComet.q.toFixed(3)} AU
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">
+                      1-Way Light Time
+                    </span>
+                    <strong className="mt-0.5 block text-[#f6e4bc] tabular-nums">
+                      {selectedCometEarthDist ? selectedCometEarthDist.lightTimeFormatted : "—"}
+                    </strong>
+                  </div>
                 </div>
-                <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
-                  <span className="block text-[8.5px] text-slate-400 uppercase">Earth Range</span>
-                  <strong className="text-cyan-200 tabular-nums">
-                    {selectedCometEarthDist
-                      ? `${selectedCometEarthDist.distanceAu.toFixed(3)} AU`
-                      : "—"}
-                  </strong>
-                </div>
-                <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
-                  <span className="block text-[8.5px] text-slate-400 uppercase">Perihelion (q)</span>
-                  <strong className="text-white tabular-nums">{selectedComet.q.toFixed(3)} AU</strong>
-                </div>
-                <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
-                  <span className="block text-[8.5px] text-slate-400 uppercase">1-Way Light Time</span>
-                  <strong className="text-amber-200 tabular-nums">
-                    {selectedCometEarthDist ? selectedCometEarthDist.lightTimeFormatted : "—"}
-                  </strong>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    const tpDate = new Date((selectedComet.tpJd - 2440587.5) * 86_400_000);
+                    if (!Number.isFinite(tpDate.getTime())) return;
+                    void handleApplyEpochDate(tpDate).then(() => {
+                      setSelectedCometId(selectedComet.id);
+                      sceneRef.current?.focusComet(selectedComet.id);
+                    });
+                  }}
+                  className="flex min-h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#e8c682]/42 bg-[#e8c682]/16 px-3 py-2 font-mono text-[10px] font-semibold tracking-[0.12em] text-[#f6e4bc] uppercase transition-colors hover:bg-[#e8c682]/26 active:scale-[0.98]"
+                >
+                  Jump to Perihelion ({new Date((selectedComet.tpJd - 2440587.5) * 86_400_000).toISOString().slice(0, 10)})
+                </button>
               </div>
             </div>
-          </SkyHudFrame>
-        </aside>
+          </aside>
+        ) : (
+          <aside className="pointer-events-auto fixed right-3 bottom-16 z-35 w-[min(92vw,310px)] sm:right-5 sm:bottom-20">
+            <SkyHudFrame chamferPx={12} tone="cyan" density="frosted" accentNotches>
+              <div className="p-3.5 text-slate-100">
+                <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2">
+                  <div className="flex items-center gap-2">
+                    <CometOrbitIcon className="h-5 w-5 shrink-0" />
+                    <div>
+                      <span className="block font-mono text-[9px] tracking-[0.18em] text-cyan-300 uppercase">
+                        NASA/JPL Comet · {selectedComet.orbitClass}
+                      </span>
+                      <h3 className="text-sm font-semibold text-white">{selectedComet.name}</h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close comet details"
+                    onClick={() => handleCometSelected(null)}
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.05] text-slate-300 hover:text-white"
+                  >
+                    <ReticleCloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[10.5px]">
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Sun Distance</span>
+                    <strong className="text-white tabular-nums">
+                      {selectedCometSunDist ? `${selectedCometSunDist.distanceAu.toFixed(3)} AU` : "—"}
+                    </strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Earth Range</span>
+                    <strong className="text-cyan-200 tabular-nums">
+                      {selectedCometEarthDist
+                        ? `${selectedCometEarthDist.distanceAu.toFixed(3)} AU`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Perihelion (q)</span>
+                    <strong className="text-white tabular-nums">{selectedComet.q.toFixed(3)} AU</strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">1-Way Light Time</span>
+                    <strong className="text-amber-200 tabular-nums">
+                      {selectedCometEarthDist ? selectedCometEarthDist.lightTimeFormatted : "—"}
+                    </strong>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tpDate = new Date((selectedComet.tpJd - 2440587.5) * 86_400_000);
+                    if (!Number.isFinite(tpDate.getTime())) return;
+                    void handleApplyEpochDate(tpDate).then(() => {
+                      setSelectedCometId(selectedComet.id);
+                      sceneRef.current?.focusComet(selectedComet.id);
+                    });
+                  }}
+                  className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 border border-cyan-300/30 bg-cyan-400/[0.08] px-3 py-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-cyan-100 uppercase transition-colors hover:border-cyan-300/55 hover:bg-cyan-400/18 active:scale-[0.99]"
+                >
+                  Jump to Perihelion ({new Date((selectedComet.tpJd - 2440587.5) * 86_400_000).toISOString().slice(0, 10)})
+                </button>
+              </div>
+            </SkyHudFrame>
+          </aside>
+        )
       )}
 
-      {/* ── 5. Bottom Minimal Simulation & Camera Dock ───────────────────── */}
-      {!viewMode && (
+      {/* ── 5A. Mobile Unified Sky-Map Popovers & Bottom Floating Dock ────── */}
+      {isMobileHud && !viewMode && (
+        <>
+          {mobilePopover !== null && (
+            <div
+              onClick={() => setMobilePopover(null)}
+              className="fixed inset-0 z-40"
+              aria-hidden="true"
+            />
+          )}
+
+          {mobilePopover === "menu" && (
+            <section
+              id="solar-controls-menu"
+              aria-labelledby="solar-controls-title"
+              className={mobileStyles.panel}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <h2 id="solar-controls-title" className="flex-1 text-sm font-semibold">
+                  Controls
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover(null)}
+                  aria-label="Close menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover("layers");
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterIcon name="layers" />
+                <span className="flex-1">Layers</span>
+                <span className="text-xs text-[#ecd4a4] tabular-nums">
+                  {activeLayersCount}/3
+                </span>
+                <SkyRasterIcon name="next" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover("time");
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterIcon name="time" />
+                <span className="flex-1">Time &amp; Speed</span>
+                <span className="text-xs text-[#ecd4a4] tabular-nums">
+                  {isPaused ? "Paused" : activePreset.label}
+                </span>
+                <SkyRasterIcon name="next" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover(null);
+                  setChronoModal({ open: true, tab: "distance" });
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterIcon name="azimuth" />
+                <span className="flex-1">Distance &amp; Light-Time</span>
+                <SkyRasterIcon name="next" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover(null);
+                  setChronoModal({ open: true, tab: "chrono" });
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterIcon name="calendar" />
+                <span className="flex-1">Pick Epoch Date</span>
+                <SkyRasterIcon name="next" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover(null);
+                  handleResetCamera();
+                }}
+                className={mobileStyles.row}
+              >
+                <EpochResetIcon className="h-5 w-5 shrink-0" />
+                <span className="flex-1">Reset Overview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover("controls");
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterIcon name="gyro" />
+                <span className="flex-1">Gesture Guide</span>
+                <SkyRasterIcon name="next" />
+              </button>
+            </section>
+          )}
+
+          {mobilePopover === "layers" && (
+            <section
+              id="solar-controls-layers"
+              aria-labelledby="solar-controls-title-layers"
+              className={`${mobileStyles.panel} ${mobileStyles.timePanel}`}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover("menu")}
+                  aria-label="Back to menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="back" />
+                </button>
+                <h2
+                  id="solar-controls-title-layers"
+                  className="min-w-0 flex-1 text-sm font-semibold"
+                >
+                  Layers
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover(null)}
+                  aria-label="Close menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="p-2.5">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    {
+                      label: "Orbits",
+                      active: showOrbits,
+                      toggle: handleToggleOrbits,
+                      icon: <SkyRasterIcon name="equator" />,
+                    },
+                    {
+                      label: "Labels",
+                      active: showLabels,
+                      toggle: handleToggleLabels,
+                      icon: <SkyRasterIcon name="names" />,
+                    },
+                    {
+                      label: `Comets${visibleComets.length > 0 ? ` (${visibleComets.length})` : ""}`,
+                      active: showComets,
+                      toggle: handleToggleComets,
+                      icon: <SkyRasterIcon name="comet" />,
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        void triggerLightHaptic();
+                        item.toggle();
+                      }}
+                      aria-pressed={item.active}
+                      className={`relative flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-[11px] font-medium transition-all active:scale-95 ${
+                        item.active
+                          ? "border-[#e8c682]/45 bg-[#e8c682]/16 text-[#f6e4bc] shadow-[inset_0_1px_0_rgba(232,198,130,0.25)]"
+                          : "border-white/[0.08] bg-white/[0.03] text-slate-300/85 hover:bg-white/[0.07]"
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="text-center leading-tight">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {mobilePopover === "time" && (
+            <section
+              id="solar-controls-time"
+              aria-labelledby="solar-controls-title-time"
+              className={`${mobileStyles.panel} ${mobileStyles.timePanel}`}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover("menu")}
+                  aria-label="Back to menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="back" />
+                </button>
+                <h2
+                  id="solar-controls-title-time"
+                  className="min-w-0 flex-1 text-sm font-semibold"
+                >
+                  Time &amp; Speed
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover(null)}
+                  aria-label="Close menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="p-2.5">
+                <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] px-0.5 pb-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        isLiveRunning ? "bg-emerald-400" : "bg-[#e8c682]"
+                      }`}
+                    />
+                    <span className="truncate font-mono text-xs text-white tabular-nums">
+                      {simDateStr || "VSOP87 · J2000"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      setMobilePopover(null);
+                      setChronoModal({ open: true, tab: "chrono" });
+                    }}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 border border-[#e8c682]/42 bg-[#e8c682]/16 px-3 font-mono text-[10.5px] font-medium text-[#f6e4bc] transition-colors hover:bg-[#e8c682]/26 active:scale-95"
+                  >
+                    <SkyRasterIcon name="calendar" />
+                    <span>Pick date</span>
+                  </button>
+                </div>
+
+                <div className="mb-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      handleTogglePause();
+                    }}
+                    className={`flex min-h-11 cursor-pointer items-center justify-center gap-2 border py-2 font-semibold transition-all active:scale-95 ${
+                      isPaused
+                        ? "border-[#e8c682] bg-[#e8c682] text-[#050811]"
+                        : "border-white/[0.14] bg-white/[0.07] text-white hover:bg-white/[0.12]"
+                    }`}
+                  >
+                    <SkyRasterIcon name={isPaused ? "play" : "pause"} />
+                    <span>{isPaused ? "Resume" : "Pause"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      handleSyncToNow();
+                    }}
+                    className={`flex min-h-11 cursor-pointer items-center justify-center gap-2 border py-2 font-medium transition-colors active:scale-95 ${
+                      isLiveRunning
+                        ? "border-emerald-400/42 bg-emerald-400/15 text-emerald-200"
+                        : "border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.09]"
+                    }`}
+                  >
+                    <SkyRasterIcon name="live" />
+                    <span>Live Now</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
+                  {SOLAR_TIME_PRESETS.map((preset) => {
+                    const isAct = preset.id === timePresetId;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          void triggerLightHaptic();
+                          handleTimePresetChange(preset.id);
+                        }}
+                        aria-pressed={isAct}
+                        className={`flex min-h-10 cursor-pointer items-center justify-center border px-2 py-1.5 font-medium tabular-nums transition-all active:scale-95 ${
+                          isAct
+                            ? "border-[#e8c682]/55 bg-[#e8c682]/18 text-[#f6e4bc]"
+                            : "border-white/[0.09] bg-white/[0.04] text-slate-300 hover:bg-white/[0.09]"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {mobilePopover === "bodies" && (
+            <section
+              id="solar-controls-bodies"
+              aria-labelledby="solar-controls-title-bodies"
+              className={mobileStyles.panel}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <h2
+                  id="solar-controls-title-bodies"
+                  className="min-w-0 flex-1 text-sm font-semibold"
+                >
+                  Celestial Bodies
+                </h2>
+                {(selectedPlanetId || selectedCometId) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      handleDeselectPlanet();
+                      setMobilePopover(null);
+                    }}
+                    className="mr-1 cursor-pointer rounded-lg border border-[#e8c682]/40 bg-[#e8c682]/14 px-2.5 py-1 font-mono text-[10px] font-medium tracking-[0.12em] text-[#f6e4bc] uppercase active:scale-95"
+                  >
+                    Overview
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover(null)}
+                  aria-label="Close bodies list"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="border-b border-white/[0.08] p-2">
+                <input
+                  type="search"
+                  value={bodyQuery}
+                  onChange={(e) => setBodyQuery(e.target.value)}
+                  placeholder="Filter sun, planets, comets…"
+                  className="h-9 w-full rounded-xl border border-white/14 bg-black/35 px-3 text-xs text-white placeholder:text-slate-400 outline-none focus:border-[#e8c682]/60"
+                />
+              </div>
+              <div className="space-y-0.5 py-1.5">
+                {showSunRow && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      handlePlanetSelected("sun");
+                    }}
+                    aria-pressed={selectedPlanetId === "sun"}
+                    className={mobileStyles.row}
+                  >
+                    <span className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-[#e8c682]/55">
+                      <img
+                        src="/textures/planets/sun.jpg"
+                        alt="Sun"
+                        className="h-full w-full object-cover"
+                      />
+                    </span>
+                    <span className="flex-1 text-sm">Sun</span>
+                    <span className="font-mono text-[10px] text-[#ecd4a4] uppercase">
+                      G2V
+                    </span>
+                  </button>
+                )}
+
+                {filteredPlanets.map((planet) => {
+                  const active = selectedPlanetId === planet.id;
+                  const liveAu = liveTelemetry[planet.id]?.distanceAU;
+                  const displayAu = liveAu ?? planet.realSemiMajorAxisAU;
+                  return (
+                    <button
+                      key={planet.id}
+                      type="button"
+                      onClick={() => {
+                        void triggerLightHaptic();
+                        handlePlanetSelected(planet.id);
+                      }}
+                      aria-pressed={active}
+                      className={mobileStyles.row}
+                    >
+                      <span className="h-5 w-5 shrink-0 overflow-hidden rounded-full border border-white/25">
+                        <img
+                          src={`/textures/planets/${planet.id}.jpg`}
+                          alt={planet.name}
+                          className="h-full w-full object-cover"
+                        />
+                      </span>
+                      <span
+                        className={`flex-1 text-sm ${
+                          active ? "font-semibold text-[#f6e4bc]" : ""
+                        }`}
+                      >
+                        {planet.name}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-white/70 tabular-nums">
+                        {displayAu >= 10
+                          ? displayAu.toFixed(1)
+                          : displayAu.toFixed(2)}{" "}
+                        AU
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {filteredComets.length > 0 && (
+                  <>
+                    <div className="mt-1.5 border-t border-white/[0.08] px-3 pt-2 pb-1 font-mono text-[9.5px] tracking-[0.18em] text-[#ecd4a4]/85 uppercase">
+                      NASA/JPL Comets ({filteredComets.length})
+                    </div>
+                    {filteredComets.map((c) => {
+                      const active = selectedCometId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            void triggerLightHaptic();
+                            handleCometSelected(c.id);
+                          }}
+                          aria-pressed={active}
+                          className={mobileStyles.row}
+                        >
+                          <SkyRasterIcon name="comet" />
+                          <span
+                            className={`min-w-0 flex-1 truncate text-xs ${
+                              active ? "font-semibold text-[#f6e4bc]" : ""
+                            }`}
+                          >
+                            {c.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-[#ecd4a4]/80 tabular-nums">
+                            q {c.q.toFixed(2)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+
+                {!showSunRow &&
+                  filteredPlanets.length === 0 &&
+                  filteredComets.length === 0 && (
+                    <p className="px-4 py-4 text-center text-xs text-slate-400">
+                      No matching celestial bodies.
+                    </p>
+                  )}
+              </div>
+            </section>
+          )}
+
+          {mobilePopover === "controls" && (
+            <section
+              id="solar-controls-guide"
+              aria-labelledby="solar-controls-title-guide"
+              className={mobileStyles.panel}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover("menu")}
+                  aria-label="Back to menu"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="back" />
+                </button>
+                <h2
+                  id="solar-controls-title-guide"
+                  className="min-w-0 flex-1 text-sm font-semibold"
+                >
+                  Gesture Guide
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMobilePopover(null)}
+                  aria-label="Close guide"
+                  className={mobileStyles.control}
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <ul className="space-y-2 p-3 text-xs text-slate-200">
+                <li className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                  <span className="text-slate-400">Orbit / Rotate</span>
+                  <span className="font-mono text-[#f6e4bc]">1 Finger Drag</span>
+                </li>
+                <li className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                  <span className="text-slate-400">Zoom</span>
+                  <span className="font-mono text-[#f6e4bc]">Pinch In / Out</span>
+                </li>
+                <li className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                  <span className="text-slate-400">Pan / Move</span>
+                  <span className="font-mono text-[#f6e4bc]">2 Finger Drag</span>
+                </li>
+                <li className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Inspect World</span>
+                  <span className="font-mono text-[#f6e4bc]">Tap Planet / Bodies</span>
+                </li>
+              </ul>
+            </section>
+          )}
+
+          <nav aria-label="Solar system controls" className={mobileStyles.dock}>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover((panel) =>
+                  panel && panel !== "bodies" ? null : "menu",
+                );
+              }}
+              aria-expanded={mobilePopover !== null && mobilePopover !== "bodies"}
+              aria-controls={
+                mobilePopover && mobilePopover !== "bodies"
+                  ? `solar-controls-${mobilePopover}`
+                  : undefined
+              }
+              className={`${mobileStyles.control} ${mobileStyles.menuTrigger}`}
+            >
+              <SkyRasterIcon name="menu" />
+              <span>Menu</span>
+              {!isLiveRunning && (
+                <span
+                  className={mobileStyles.status}
+                  data-live={false}
+                  title={isPaused ? "Simulation paused" : `Time warp: ${activePreset.label}`}
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover((panel) => (panel === "bodies" ? null : "bodies"));
+              }}
+              aria-expanded={mobilePopover === "bodies"}
+              aria-controls={
+                mobilePopover === "bodies" ? "solar-controls-bodies" : undefined
+              }
+              title="Browse Sun, Planets, and JPL Comets"
+              className={`${mobileStyles.control} ${mobileStyles.searchTrigger}`}
+            >
+              <SkyRasterIcon name="planets" />
+              <span>Bodies</span>
+            </button>
+            <div className={mobileStyles.coordinates}>
+              <span title="Simulation rate">
+                <SkyRasterIcon name="time" />
+                {isPaused ? "Paused" : activePreset.label}
+              </span>
+              {selectedComet && selectedCometSunDist ? (
+                <span title="Heliocentric distance">
+                  <SkyRasterIcon name="comet" />
+                  {selectedCometSunDist.distanceAu.toFixed(2)} AU
+                </span>
+              ) : detailedPlanet && activeTelemetry ? (
+                <span title="Heliocentric distance & orbital velocity">
+                  <SkyRasterIcon name="azimuth" />
+                  {activeTelemetry.distanceAU.toFixed(2)} AU ·{" "}
+                  {activeTelemetry.velocityKmS.toFixed(1)} km/s
+                </span>
+              ) : (
+                <span title="Ephemeris reference">VSOP87 · J2000</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                handleZoomOut();
+              }}
+              aria-label="Zoom out"
+              title="Zoom Out"
+              className={mobileStyles.control}
+            >
+              <SkyRasterIcon name="minus" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                handleZoomIn();
+              }}
+              aria-label="Zoom in"
+              title="Zoom In"
+              className={mobileStyles.control}
+            >
+              <SkyRasterIcon name="plus" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover(null);
+                setShowControlsHint(false);
+                setViewMode(true);
+                if (!hasUsedImmersiveMode) {
+                  setHasUsedImmersiveMode(true);
+                  setShowRestoreHint(true);
+                }
+              }}
+              aria-label="Hide controls"
+              title="Hide controls"
+              className={`${mobileStyles.control} ${mobileStyles.dockEnd}`}
+            >
+              <SkyRasterIcon name="hide" />
+            </button>
+          </nav>
+        </>
+      )}
+
+      {/* ── 5B. Desktop Web Minimal Simulation & Camera Dock (Zero Regression) ── */}
+      {!isMobileHud && !viewMode && (
         <footer className="pointer-events-none fixed inset-x-0 bottom-2 z-30 flex items-center justify-center px-safe pb-safe sm:bottom-3.5 lg:bottom-5">
           <div className="pointer-events-auto">
             <SceneToolbar
@@ -1073,7 +1628,7 @@ export default function SpaceExplorerLayout() {
               showOrbits={showOrbits}
               showLabels={showLabels}
               showComets={showComets}
-              compact={isMobileHud}
+              compact={false}
               onTogglePause={handleTogglePause}
               onTimePresetChange={handleTimePresetChange}
               onToggleOrbits={handleToggleOrbits}
@@ -1083,15 +1638,6 @@ export default function SpaceExplorerLayout() {
               onResetCamera={handleResetCamera}
               onZoomIn={handleZoomIn}
               onZoomOut={handleZoomOut}
-              onEnterViewMode={
-                isMobileHud
-                  ? () => {
-                      setIsBodiesDrawerOpen(false);
-                      setShowControlsHint(false);
-                      setViewMode(true);
-                    }
-                  : undefined
-              }
             />
           </div>
         </footer>
@@ -1099,30 +1645,55 @@ export default function SpaceExplorerLayout() {
 
       {/* ── 6. Immersive View Mode Restore Button (Sole Control Visible) ─── */}
       {viewMode && (
-        <div className="pointer-events-none fixed right-3 bottom-3 z-40 pr-safe pb-safe sm:right-5 sm:bottom-5">
-          <div className="pointer-events-auto">
-            <SkyHudFrame chamferPx={8} tone="cyan">
-              <button
-                type="button"
-                onClick={() => {
-                  void triggerLightHaptic();
-                  setViewMode(false);
-                }}
-                aria-label="Show Solar System Controls"
-                title="Show Controls"
-                className="flex h-11 w-11 cursor-pointer items-center justify-center text-sky-200 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
-              >
-                <VisorShowHudIcon className="h-5 w-5" />
-              </button>
-            </SkyHudFrame>
+        isMobileHud ? (
+          <>
+            {showRestoreHint && (
+              <p role="status" className={mobileStyles.restoreHint}>
+                Tap show button to restore controls
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setShowRestoreHint(false);
+                setViewMode(false);
+              }}
+              aria-label="Show controls"
+              title="Show controls"
+              className={`${mobileStyles.restore} ${mobileStyles.control}`}
+            >
+              <SkyRasterIcon name="show" />
+            </button>
+          </>
+        ) : (
+          <div className="pointer-events-none fixed right-3 bottom-3 z-40 pr-safe pb-safe sm:right-5 sm:bottom-5">
+            <div className="pointer-events-auto">
+              <SkyHudFrame chamferPx={8} tone="cyan">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    setViewMode(false);
+                  }}
+                  aria-label="Show Solar System Controls"
+                  title="Show Controls"
+                  className="flex h-11 w-11 cursor-pointer items-center justify-center text-sky-200 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
+                >
+                  <VisorShowHudIcon className="h-5 w-5" />
+                </button>
+              </SkyHudFrame>
+            </div>
           </div>
-        </div>
+        )
       )}
 
       {/* ── 7. Custom Epoch Chrono (1900-2150) & Inter-Body Distance Calculator ── */}
       <SolarChronoAndDistanceModal
+        key={chronoModal.open ? `open-${chronoModal.tab}` : "closed"}
         isOpen={chronoModal.open}
         initialTab={chronoModal.tab}
+        prestigeMobile={isMobileHud}
         onClose={() => setChronoModal((prev) => ({ ...prev, open: false }))}
         simDate={simDate}
         comets={cometCatalog}

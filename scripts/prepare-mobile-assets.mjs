@@ -7,7 +7,7 @@
  *    HD planets, solar system moons, milkyway cubemap) OUT of the initial APK and indexes them
  *    into `out/mobile-asset-manifest.json` so Bumantara downloads them once on first launch
  *    and stores them permanently offline — slashing APK size from ~76 MB down to ~18–24 MB!
- * 3. Keeps essential core offline textures bundled inside the APK (`milkyway.jpg`, `guereins_*`,
+ * 3. Keeps essential core offline textures bundled inside the APK (`milkyway.jpg`, the Bumantara uplands,
  *    `earth.jpg`, `earth_night.jpg`, `earth_water_mask.png`, `hd/moon.webp`, Home cards, SFX)
  *    so the app boots instantaneously even with zero internet connection.
  */
@@ -46,42 +46,40 @@ const UNUSED_MOBILE_FILES = [
   "window.svg",
 ];
 
-// Essential small textures kept directly inside the lightweight APK so offline boot works on frame 0
+// Essential core & Frame-0 4K hero textures kept directly inside the APK so offline boot renders crisp on frame 0
+// while 8K Ultra-HD masters, 8K Mars/Mercury/Moon, planetary surfaces & 88 constellation artworks download on-demand.
 const KEEP_BUNDLED_TEXTURES = new Set([
-  "textures/milkyway.jpg",
+  "textures/milkyway_4k.webp",
   "textures/comet-sprite.png",
   "textures/comet-icon.png",
-  "textures/guereins_horizon.webp",
-  "textures/guereins_ground.webp",
-  "textures/planets/earth.jpg",
-  "textures/planets/earth_night.jpg",
-  "textures/planets/earth_clouds_2k.webp",
+  "textures/meteor-sprite.png",
+  "textures/meteor-icon.png",
+  "textures/bumantara-uplands.webp",
+  "textures/bumantara-volcanic-soil.webp",
+  "textures/planets/earth_day_4k.webp",
+  "textures/planets/earth_night_4k.webp",
+  "textures/planets/earth_clouds_4k.webp",
   "textures/planets/earth_water_mask.png",
-  "textures/planets/sun.jpg",
-  "textures/planets/mercury.jpg",
-  "textures/planets/venus.jpg",
-  "textures/planets/mars.jpg",
-  "textures/planets/jupiter.jpg",
-  "textures/planets/saturn.jpg",
-  "textures/planets/saturn_ring.png",
-  "textures/planets/uranus.jpg",
-  "textures/planets/neptune.jpg",
-  "textures/planets/hd/moon.webp",
 ]);
 
 // Directories & heavy files inside `out/textures/` moved to on-demand first-launch download
 function classifyRemoteAsset(relPath) {
   if (KEEP_BUNDLED_TEXTURES.has(relPath)) return null;
   if (relPath.startsWith("textures/satellites/")) return null; // tiny SVGs (<3 KB)
-  if (relPath === "textures/milkyway_8k.webp") return "Milky Way 8K Panorama";
+  if (
+    relPath === "textures/milkyway_8k.webp" ||
+    relPath === "textures/planets/earth_day_8k.webp" ||
+    relPath === "textures/planets/earth_night_8k.webp"
+  ) {
+    return "8K Ultra-HD Sky & Earth";
+  }
+  if (relPath === "textures/milkyway.jpg") return "Deep-Space Starbox";
   if (relPath.startsWith("textures/milkyway-cube/")) return "Deep-Space Starbox";
   if (relPath.startsWith("textures/constellations/")) return "Constellation Atlas (88)";
   if (relPath.startsWith("textures/moons/")) return "Solar System Moons";
   if (relPath.startsWith("textures/planets/")) {
-    // Skip unused desktop-only 8K Earth maps on mobile (mobile uses fast 2K earth.jpg + earth_night.jpg)
+    // Skip unused desktop-only duplicate 8K Earth maps on mobile
     if (
-      relPath === "textures/planets/earth_day_8k.webp" ||
-      relPath === "textures/planets/earth_night_8k.webp" ||
       relPath === "textures/planets/earth_clouds_8k.webp" ||
       relPath === "textures/planets/earth_normal_8k.webp" ||
       relPath === "textures/planets/earth_specular_8k.webp" ||
@@ -90,6 +88,13 @@ function classifyRemoteAsset(relPath) {
       relPath === "textures/planets/earth_clouds2.jpg"
     ) {
       return "__PRUNE__";
+    }
+    if (
+      relPath === "textures/planets/hd/mars.webp" ||
+      relPath === "textures/planets/hd/mercury.webp" ||
+      relPath === "textures/planets/hd/moon.webp"
+    ) {
+      return "8K Mars, Mercury & Moon";
     }
     return "Planetary HD Surfaces";
   }
@@ -177,26 +182,43 @@ if (fs.existsSync(texturesOutDir)) {
   }
 }
 
-// 3. Downscale remaining oversized bundled JPGs (e.g. out/textures/milkyway.jpg -> 2048px)
+// 3. Optimize oversized bundled JPGs in `out/` ONLY (never touches `public/`)
 let resizedCount = 0;
-if (hasSips() && fs.existsSync(texturesOutDir)) {
-  for (const filePath of walkFiles(texturesOutDir)) {
-    if (!filePath.toLowerCase().endsWith(".jpg")) continue;
-    const size = fs.statSync(filePath).size;
-    if (size < MOBILE_JPG_SIZE_THRESHOLD_BYTES) continue;
-
+if (hasSips()) {
+  const staticJpgTargets = [
+    { rel: "bumantara-icon.jpg", maxDim: 512, quality: "86" },
+    { rel: "mobile/portal-codex.jpg", maxDim: 960, quality: "86" },
+  ];
+  for (const target of staticJpgTargets) {
+    const abs = path.join(OUT_DIR, target.rel);
+    if (!fs.existsSync(abs)) continue;
     const res = spawnSync(
       "sips",
-      ["-Z", String(MOBILE_MAX_JPG_DIM), "-s", "formatOptions", "82", filePath],
+      ["-Z", String(target.maxDim), "-s", "formatOptions", target.quality, abs],
       { stdio: "ignore" },
     );
     if (res.status === 0) resizedCount += 1;
+  }
+
+  if (fs.existsSync(texturesOutDir)) {
+    for (const filePath of walkFiles(texturesOutDir)) {
+      if (!filePath.toLowerCase().endsWith(".jpg")) continue;
+      const size = fs.statSync(filePath).size;
+      if (size < MOBILE_JPG_SIZE_THRESHOLD_BYTES) continue;
+
+      const res = spawnSync(
+        "sips",
+        ["-Z", String(MOBILE_MAX_JPG_DIM), "-s", "formatOptions", "82", filePath],
+        { stdio: "ignore" },
+      );
+      if (res.status === 0) resizedCount += 1;
+    }
   }
 }
 
 // 4. Write deterministic manifest into out/mobile-asset-manifest.json
 const manifest = {
-  version: "1.0.0-1",
+  version: "1.4.16-34",
   totalBytes: remoteTotalBytes,
   fileCount: manifestAssets.length,
   assets: manifestAssets,

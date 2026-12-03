@@ -30,6 +30,7 @@ export const metadata: Metadata = {
   title: "Cakrapala — Deep Space Observatory & Universe Explorer",
   description:
     "Explore our Solar System, IAU Constellations, Real-Time ISS Tracking, and Deep Space Observatories in high precision.",
+  manifest: "/manifest.webmanifest",
 };
 
 export const viewport: Viewport = {

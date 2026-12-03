@@ -15,6 +15,7 @@ import * as Astronomy from "astronomy-engine";
 import { Vector3 } from "@babylonjs/core";
 import type { PlanetId } from "./types";
 import {
+  perifocalToEqj,
   solveHeliocentricCometEqj,
   type CometOrbitalElements,
 } from "./topocentricComets";
@@ -250,18 +251,12 @@ export function sampleRealPlanetOrbit(
   return points;
 }
 
-/**
- * Computes Earth's exact Babylon.js `rotation.y` angle (radians) from Greenwich Mean
- * Sidereal Time (GMST) at `date`, aligning Greenwich (0° longitude) to RA = GMST.
- *
- * Verified against astronomy-engine Horizon() to < 0.05° across global cities & poles
- * when paired with `tiltNode.rotation.x = +23.4393°` (North Pole leaning toward +Z
- * Summer Solstice) and `earthUv.x = 1 - vUv.x`, `invertY = false`.
- */
+const greenwich = new Astronomy.Observer(0, 0, 0);
+
+/** Align the sphere's Greenwich meridian with its direction in the J2000 scene. */
 export function computeEarthRotationY(date: Date): number {
-  const gmstHours = Astronomy.SiderealTime(date);
-  const gmstRad = (gmstHours * 15 * Math.PI) / 180;
-  return Math.PI - gmstRad;
+  const meridian = Astronomy.ObserverVector(date, greenwich, false);
+  return Math.PI - Math.atan2(meridian.y, meridian.x);
 }
 
 /**
@@ -366,39 +361,54 @@ export function computeInterBodyDistance(
 }
 
 /**
- * Samples a real comet's 3D inclined orbital arc around its perihelion (`tpJd`),
- * gracefully clipping aphelion tails beyond `maxAu` (38 AU) so long-period / Halley
- * comets fit cleanly in the Solar System 3D scene.
+ * Samples a real comet's 3D inclined orbital trajectory in Babylon scene coordinates:
+ * - Closed ellipses inside `maxAu` (`e < 1` & `Q <= maxAu`, e.g. Encke, 67P, 1P/Halley):
+ *   sampled uniformly in Eccentric Anomaly `E` across `[-π, +π]` for zero aphelion polygon kinks.
+ * - Long-period, parabolic, or hyperbolic orbits (`e >= 1` or `Q > maxAu`):
+ *   sampled uniformly in `s = tan(ν/2)` within exact `r <= maxAu` clipping bounds.
  */
 export function sampleCometOrbitScenePoints(
   comet: CometOrbitalElements,
-  referenceDate: Date,
+  _referenceDate: Date,
   maxAu: number = 38,
-  steps: number = 120,
+  steps: number = 180,
 ): Vector3[] {
-  const JD_UNIX = 2440587.5;
-  const targetJd = referenceDate.getTime() / 86400_000 + JD_UNIX;
-  // Determine orbital span to sample: bounded full ellipse when a < 18 AU, else ±6 years around target
-  const periodDays =
-    comet.e < 0.99 && comet.q / (1 - comet.e) < 18
-      ? Math.pow(comet.q / (1 - comet.e), 1.5) * 365.25
-      : 365.25 * 14;
-  const centerJd = Math.abs(targetJd - comet.tpJd) < periodDays * 0.6 ? comet.tpJd : targetJd;
-  const startJd = centerJd - periodDays * 0.5;
+  if (!(comet.q > 0) || comet.q > maxAu || steps < 4) return [];
 
   const points: Vector3[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const jd = startJd + (i / steps) * periodDays;
-    const eq = solveHeliocentricCometEqj(comet, jd);
-    const { scenePos, distanceAU } = equatorialAuToEclipticScene(
-      eq.x,
-      eq.y,
-      eq.z,
-      new Vector3(),
-    );
-    if (distanceAU <= maxAu) {
-      points.push(scenePos);
+  const e = comet.e;
+
+  if (e >= 0 && e < 0.9999) {
+    const a = comet.q / (1 - e);
+    const aphelionAu = a * (1 + e);
+    if (aphelionAu <= maxAu) {
+      const b = a * Math.sqrt(Math.max(0, 1 - e * e));
+      for (let i = 0; i <= steps; i++) {
+        const eccAnomaly = -Math.PI + (2 * Math.PI * i) / steps;
+        const xp = a * (Math.cos(eccAnomaly) - e);
+        const yp = b * Math.sin(eccAnomaly);
+        const eq = perifocalToEqj(comet, xp, yp);
+        points.push(equatorialAuToEclipticScene(eq.x, eq.y, eq.z).scenePos);
+      }
+      return points;
     }
+  }
+
+  // Open or clipped conic branch inside `r <= maxAu`
+  const p = comet.q * (1 + e);
+  const cosMax = e === 0 ? -1 : Math.max(-0.9998, Math.min(1, (p / maxAu - 1) / e));
+  const nuMax = Math.acos(cosMax);
+  const sMax = Math.tan(Math.min(nuMax, Math.PI * 0.992) * 0.5);
+
+  for (let i = 0; i <= steps; i++) {
+    const s = sMax * ((2 * i) / steps - 1);
+    const s2 = s * s;
+    const cosNu = (1 - s2) / (1 + s2);
+    const sinNu = (2 * s) / (1 + s2);
+    const denom = Math.max(1e-6, 1 + e * cosNu);
+    const radius = Math.min(maxAu, p / denom);
+    const eq = perifocalToEqj(comet, radius * cosNu, radius * sinNu);
+    points.push(equatorialAuToEclipticScene(eq.x, eq.y, eq.z).scenePos);
   }
   return points;
 }

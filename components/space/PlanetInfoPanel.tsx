@@ -9,7 +9,8 @@
 
 import { useState } from "react";
 import { ReticleCloseIcon } from "@/components/mobile/BumantaraSpaceIcons";
-import SkyHudFrame from "@/components/sky/SkyHudFrame";
+import mobileStyles from "@/components/sky/SkyMobileControls.module.css";
+import { SkyRasterIcon } from "@/components/sky/SkyRasterIcon";
 import { DETAILED_PLANET_DATA } from "@/lib/astronomy/planetDetailedData";
 import type { LivePlanetTelemetry } from "@/lib/astronomy/solarSystemPhysics";
 import type { PlanetId } from "@/lib/astronomy/types";
@@ -53,10 +54,12 @@ export default function PlanetInfoPanel({
           compact ? "px-3.5 py-2.5" : "px-5 py-3.5"
         }`}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div
-            className={`shrink-0 overflow-hidden rounded-full border border-sky-300/35 shadow-sm ${
-              compact ? "h-7 w-7" : "h-8 w-8"
+            className={`shrink-0 overflow-hidden rounded-full border shadow-sm ${
+              compact
+                ? "h-8 w-8 border-[#e8c682]/45"
+                : "h-8 w-8 border-sky-300/35"
             }`}
           >
             <img
@@ -67,13 +70,19 @@ export default function PlanetInfoPanel({
           </div>
           <div className="min-w-0">
             <h2
-              className={`truncate font-[family-name:var(--font-orbitron)] font-medium tracking-[0.14em] text-white uppercase ${
-                compact ? "text-xs" : "text-sm"
+              className={`font-[family-name:var(--font-orbitron)] tracking-[0.14em] text-white uppercase ${
+                compact
+                  ? "break-words text-[13.5px] leading-snug font-normal"
+                  : "truncate text-sm font-medium"
               }`}
             >
               {planet.name}
             </h2>
-            <p className="truncate text-[9.5px] tracking-[0.08em] text-slate-400">
+            <p
+              className={`text-[9.5px] tracking-[0.10em] ${
+                compact ? "text-[#e8c682]/85 uppercase font-mono" : "truncate text-slate-400"
+              }`}
+            >
               {planet.classification}
             </p>
           </div>
@@ -84,29 +93,45 @@ export default function PlanetInfoPanel({
           onClick={onClose}
           aria-label="Close Inspector"
           title="Return to Overview (Esc)"
-          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.04] text-slate-300 transition-colors hover:border-sky-300/40 hover:bg-sky-400/14 hover:text-white active:scale-90"
+          className={
+            compact
+              ? "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/14 bg-white/[0.05] text-slate-300 transition-colors hover:border-[#e8c682]/45 hover:text-white active:scale-90"
+              : "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.04] text-slate-300 transition-colors hover:border-sky-300/40 hover:bg-sky-400/14 hover:text-white active:scale-90"
+          }
         >
-          <ReticleCloseIcon className="h-3.5 w-3.5" />
+          {compact ? (
+            <SkyRasterIcon name="close" />
+          ) : (
+            <ReticleCloseIcon className="h-3.5 w-3.5" />
+          )}
         </button>
       </div>
 
       {/* Scrollable Body */}
       <div
         className={`flex flex-1 flex-col gap-3 overflow-y-auto ${
-          compact ? "p-3.5" : "gap-4 p-5"
+          compact ? "p-4" : "gap-4 p-5"
         }`}
       >
         {/* Clean Pill Tabs */}
-        <div className="grid grid-cols-6 gap-0.5 border border-white/[0.08] bg-white/[0.03] p-0.5 font-mono text-[9px]">
+        <div
+          className={`grid grid-cols-6 gap-0.5 border border-white/[0.08] bg-white/[0.03] p-0.5 font-mono text-[9px] ${
+            compact ? "rounded-xl" : ""
+          }`}
+        >
           {TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
               className={`cursor-pointer py-1.5 text-center font-medium uppercase transition-all ${
+                compact ? "rounded-lg " : ""
+              }${
                 activeTab === tab.id
-                  ? "bg-sky-400/20 text-sky-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.22)]"
-                  : "text-slate-400 hover:text-slate-200"
+                  ? compact
+                    ? "border border-[#e8c682]/42 bg-[#e8c682]/16 text-[#f6e4bc] shadow-[inset_0_1px_0_rgba(232,198,130,0.22)]"
+                    : "bg-sky-400/20 text-sky-100 shadow-[inset_0_1px_0_rgba(186,230,253,0.22)]"
+                  : "border border-transparent text-slate-400 hover:text-slate-200"
               }`}
             >
               {tab.label}
@@ -272,12 +297,22 @@ export default function PlanetInfoPanel({
   if (compact) {
     return (
       <aside
-        className="pointer-events-auto fixed top-14 right-2.5 bottom-15 z-30 w-[min(45vw,310px)] pr-safe"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className={`${mobileStyles.targetPanel} pointer-events-auto inset-x-3 z-40 flex`}
         aria-label="Celestial Body Inspector"
       >
-        <SkyHudFrame chamferPx={14} tone="cyan" density="frosted" accentNotches className="h-full w-full">
+        <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#030710]/88 shadow-[0_24px_56px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-6 h-[1.5px] w-16 bg-gradient-to-r from-[#e8c682] to-transparent opacity-90"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-6 bottom-0 h-[1.5px] w-16 bg-gradient-to-l from-[#e8c682]/75 to-transparent opacity-90"
+          />
           {panelBody}
-        </SkyHudFrame>
+        </div>
       </aside>
     );
   }

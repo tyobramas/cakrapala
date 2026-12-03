@@ -1,5 +1,6 @@
 "use client";
 
+import mobileStyles from "./SkyMobileControls.module.css";
 import { useMemo } from "react";
 import {
   ReticleCloseIcon as X,
@@ -77,6 +78,7 @@ interface NasaImageState {
 }
 
 interface Props {
+  prestigeMobile?: boolean;
   target: SelectedSkyTarget | null;
   location: ObserverLocation;
   observationDate: Date;
@@ -113,6 +115,7 @@ function moonPhaseName(phaseDeg: number): string {
 }
 
 export default function SkyTelemetryPanel({
+  prestigeMobile = false,
   target,
   location,
   observationDate,
@@ -211,36 +214,68 @@ export default function SkyTelemetryPanel({
 
   const artFile = cProfile?.artworkFile || null;
 
+  const chamferStyle = prestigeMobile
+    ? undefined
+    : {
+        clipPath:
+          "polygon(14px 0%, calc(100% - 14px) 0%, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0% calc(100% - 14px), 0% 14px)",
+      };
+
+  const accentText = prestigeMobile ? "text-[#e8c682]" : "text-sky-300";
+  const accentSoftText = prestigeMobile ? "text-[#f6e4bc]" : "text-sky-200";
+  const accentCard = prestigeMobile
+    ? "border-[#e8c682]/24 bg-[#e8c682]/[0.06]"
+    : "border-cyan-400/20 bg-cyan-400/[0.06]";
+  const accentSkyCard = prestigeMobile
+    ? "border-[#e8c682]/22 bg-[#e8c682]/[0.05]"
+    : "border-sky-400/20 bg-sky-400/[0.06]";
+
   return (
     <aside
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      style={{
-        clipPath:
-          "polygon(14px 0%, calc(100% - 14px) 0%, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0% calc(100% - 14px), 0% 14px)",
-      }}
-      className="pointer-events-auto fixed inset-x-3 bottom-18 z-30 flex max-h-[58dvh] sm:inset-x-auto sm:top-16 sm:right-5 sm:bottom-20 sm:max-h-none sm:w-[336px]"
+      style={chamferStyle}
+      className={
+        prestigeMobile
+          ? `${mobileStyles.targetPanel} pointer-events-auto inset-x-3 z-40 flex`
+          : "pointer-events-auto fixed inset-x-3 bottom-18 z-30 flex max-h-[58dvh] sm:inset-x-auto sm:top-16 sm:right-5 sm:bottom-20 sm:max-h-none sm:w-[336px]"
+      }
     >
       <div
-        style={{
-          clipPath:
-            "polygon(14px 0%, calc(100% - 14px) 0%, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0% calc(100% - 14px), 0% 14px)",
-        }}
-        className="relative flex h-full w-full flex-col overflow-hidden bg-[#030917]/68 shadow-[inset_0_0_0_1px_rgba(125,211,252,0.22)] backdrop-blur-2xl"
+        style={chamferStyle}
+        className={
+          prestigeMobile
+            ? "relative flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#030710]/88 shadow-[0_24px_56px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl"
+            : "relative flex h-full w-full flex-col overflow-hidden bg-[#030917]/68 shadow-[inset_0_0_0_1px_rgba(125,211,252,0.22)] backdrop-blur-2xl"
+        }
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 left-6 h-[1.5px] w-16 bg-gradient-to-r from-sky-400 to-transparent opacity-90"
+          className={`pointer-events-none absolute top-0 left-6 h-[1.5px] w-16 opacity-90 ${
+            prestigeMobile
+              ? "bg-gradient-to-r from-[#e8c682] to-transparent"
+              : "bg-gradient-to-r from-sky-400 to-transparent"
+          }`}
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute right-6 bottom-0 h-[1.5px] w-16 bg-gradient-to-l from-sky-400 to-transparent opacity-90"
+          className={`pointer-events-none absolute right-6 bottom-0 h-[1.5px] w-16 opacity-90 ${
+            prestigeMobile
+              ? "bg-gradient-to-l from-[#e8c682]/75 to-transparent"
+              : "bg-gradient-to-l from-sky-400 to-transparent"
+          }`}
         />
       {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 pt-4 pb-3.5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[9.5px] font-medium tracking-[0.22em] text-sky-300 uppercase">
+      <div
+        className={`flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.08] ${
+          prestigeMobile ? "px-4 pt-3.5 pb-3" : "px-5 pt-4 pb-3.5"
+        }`}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`font-mono text-[9.5px] font-medium tracking-[0.20em] uppercase ${accentText}`}
+            >
               {target.type === "constellation"
                 ? `IAU Constellation${cProfile?.abbreviation ? ` · ${cProfile.abbreviation}` : ""}`
                 : target.type === "nebula"
@@ -257,17 +292,23 @@ export default function SkyTelemetryPanel({
               className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-medium ${
                 isAbove
                   ? "bg-emerald-400/15 text-emerald-300"
-                  : "bg-slate-700/60 text-slate-400"
+                  : "bg-white/[0.07] text-slate-400"
               }`}
             >
               {isAbove ? "Visible" : "Below Horizon"}
             </span>
           </div>
-          <h3 className="mt-1 truncate text-base font-semibold tracking-tight text-white">
+          <h3
+            className={`mt-1 break-words text-white ${
+              prestigeMobile
+                ? "font-[family-name:var(--font-orbitron)] text-[14.5px] leading-snug font-normal tracking-[0.12em] uppercase"
+                : "truncate text-base font-semibold tracking-tight"
+            }`}
+          >
             {target.name}
           </h3>
           {cProfile?.englishName && (
-            <p className="text-[11px] text-slate-400">{cProfile.englishName}</p>
+            <p className="mt-0.5 text-[11px] text-slate-400">{cProfile.englishName}</p>
           )}
         </div>
 
@@ -275,23 +316,27 @@ export default function SkyTelemetryPanel({
           type="button"
           onClick={onClose}
           aria-label="Close telemetry panel"
-          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/12 hover:text-white"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.05] text-slate-300 transition-colors hover:bg-white/12 hover:text-white active:scale-92"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 space-y-4 overflow-y-auto p-5">
+      <div
+        className={`flex-1 overflow-y-auto overscroll-contain ${
+          prestigeMobile ? "space-y-3 px-4 py-3.5" : "space-y-4 p-5"
+        }`}
+      >
         {/* Visual Banner: Photorealistic 3D-Lit NASA Moon Phase OR Constellation Art OR NASA Imagery */}
         {target.type === "moon" && typeof target.phaseDeg === "number" && (
-          <div className="flex items-center gap-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3.5">
-            <RealisticMoonCanvas phaseDeg={target.phaseDeg} sizePx={74} />
-            <div className="space-y-1">
+          <div className="flex items-center gap-3.5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3">
+            <RealisticMoonCanvas phaseDeg={target.phaseDeg} sizePx={prestigeMobile ? 64 : 74} />
+            <div className="min-w-0 space-y-1">
               <div className="text-xs font-semibold text-white">
                 {moonPhaseName(target.phaseDeg)}
               </div>
-              <div className="font-mono text-[11px] text-sky-300">
+              <div className={`font-mono text-[11px] ${accentText}`}>
                 {Math.round((target.illuminationFraction ?? 0.5) * 100)}% Illuminated
               </div>
               <div className="font-mono text-[10px] text-slate-400">
@@ -302,15 +347,17 @@ export default function SkyTelemetryPanel({
         )}
 
         {target.type === "constellation" && artFile && (
-          <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#020612]">
+          <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#02050d]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={`/textures/constellations/${artFile}`}
               alt={target.name}
-              className="h-36 w-full object-contain p-2 opacity-90"
+              className={`w-full object-contain p-2 opacity-90 ${prestigeMobile ? "h-28" : "h-36"}`}
             />
             {cProfile?.monthBestSeen && (
-              <span className="absolute right-2.5 bottom-2 rounded-full border border-white/10 bg-black/70 px-2.5 py-0.5 font-mono text-[9.5px] text-sky-200 backdrop-blur-md">
+              <span
+                className={`absolute right-2.5 bottom-2 rounded-full border border-white/10 bg-black/75 px-2.5 py-0.5 font-mono text-[9.5px] backdrop-blur-md ${accentSoftText}`}
+              >
                 Best: {cProfile.monthBestSeen}
               </span>
             )}
@@ -318,12 +365,12 @@ export default function SkyTelemetryPanel({
         )}
 
         {(target.type === "meteor" || target.type === "fireball") && (
-          <div className="flex items-center gap-3.5 rounded-2xl border border-sky-300/20 bg-white/[0.03] p-3">
+          <div className={`flex items-center gap-3 rounded-2xl border p-3 ${accentSkyCard}`}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/textures/meteor-icon.png"
               alt={target.name}
-              className="h-14 w-14 shrink-0 object-contain drop-shadow-[0_0_10px_rgba(255,255,255,0.75)]"
+              className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_0_10px_rgba(255,255,255,0.75)]"
             />
             <div className="min-w-0 space-y-1">
               {target.type === "meteor" && target.meteorInfo && (
@@ -333,7 +380,9 @@ export default function SkyTelemetryPanel({
                       target.meteorInfo.status === "peak"
                         ? "bg-amber-400/20 text-amber-200"
                         : target.meteorInfo.status === "active"
-                          ? "bg-sky-400/20 text-sky-200"
+                          ? prestigeMobile
+                            ? "bg-[#e8c682]/18 text-[#f6e4bc]"
+                            : "bg-sky-400/20 text-sky-200"
                           : "bg-slate-700/60 text-slate-300"
                     }`}
                   >
@@ -346,7 +395,7 @@ export default function SkyTelemetryPanel({
                         ? "< 1 meteor/hr"
                         : "0 / hr right now"}
                   </div>
-                  <div className="truncate font-mono text-[10px] text-slate-400">
+                  <div className="break-words font-mono text-[10px] text-slate-400">
                     Parent: {target.meteorInfo.parentBody}
                   </div>
                 </>
@@ -359,7 +408,7 @@ export default function SkyTelemetryPanel({
                   <div className="font-mono text-xs font-semibold text-white tabular-nums">
                     {target.fireballInfo.impactEnergyKt.toFixed(2)} kt TNT
                   </div>
-                  <div className="truncate font-mono text-[10px] text-slate-400">
+                  <div className="break-words font-mono text-[10px] text-slate-400">
                     {target.fireballInfo.dateLabel} UTC
                   </div>
                 </>
@@ -374,12 +423,16 @@ export default function SkyTelemetryPanel({
           target.type !== "meteor" &&
           target.type !== "fireball" &&
           nasaImage?.imageUrl && (
-            <div className="relative overflow-hidden border border-white/[0.1] bg-black">
+            <div
+              className={`relative overflow-hidden border border-white/[0.1] bg-black ${
+                prestigeMobile ? "rounded-2xl" : ""
+              }`}
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={nasaImage.imageUrl}
                 alt={nasaImage.title}
-                className={`h-40 w-full ${
+                className={`w-full ${prestigeMobile ? "h-28" : "h-40"} ${
                   target.type === "planet" || target.type === "sun"
                     ? "object-contain p-1.5"
                     : "object-cover"
@@ -397,9 +450,9 @@ export default function SkyTelemetryPanel({
             <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
               Azimuth
             </span>
-            <span className="mt-0.5 block font-mono text-xs font-semibold text-white">
+            <span className="mt-0.5 block font-mono text-xs font-semibold text-white tabular-nums">
               {target.azimuthDeg.toFixed(1)}°{" "}
-              <span className="text-sky-300">{compassBearing(target.azimuthDeg)}</span>
+              <span className={accentText}>{compassBearing(target.azimuthDeg)}</span>
             </span>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
@@ -407,7 +460,7 @@ export default function SkyTelemetryPanel({
               Altitude
             </span>
             <span
-              className={`mt-0.5 block font-mono text-xs font-semibold ${
+              className={`mt-0.5 block font-mono text-xs font-semibold tabular-nums ${
                 isAbove ? "text-emerald-300" : "text-slate-400"
               }`}
             >
@@ -422,7 +475,7 @@ export default function SkyTelemetryPanel({
                 <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
                   RA (J2000)
                 </span>
-                <span className="mt-0.5 block font-mono text-[11px] text-slate-200">
+                <span className="mt-0.5 block font-mono text-[11px] text-slate-200 tabular-nums">
                   {raDecFormatted.raStr}
                 </span>
               </div>
@@ -430,7 +483,7 @@ export default function SkyTelemetryPanel({
                 <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
                   Dec (J2000)
                 </span>
-                <span className="mt-0.5 block font-mono text-[11px] text-slate-200">
+                <span className="mt-0.5 block font-mono text-[11px] text-slate-200 tabular-nums">
                   {raDecFormatted.decStr}
                 </span>
               </div>
@@ -439,19 +492,19 @@ export default function SkyTelemetryPanel({
 
           {target.type === "comet" && target.cometInfo && (
             <>
-              <div className="rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-3 py-2">
-                <span className="block font-mono text-[9px] tracking-[0.16em] text-cyan-200/80 uppercase">
+              <div className={`rounded-xl border px-3 py-2 ${accentCard}`}>
+                <span className={`block font-mono text-[9px] tracking-[0.16em] uppercase ${accentSoftText}/85`}>
                   Sun Dist (r)
                 </span>
-                <span className="mt-0.5 block font-mono text-xs text-white">
+                <span className="mt-0.5 block font-mono text-xs text-white tabular-nums">
                   {target.cometInfo.heliocentricAu.toFixed(3)} AU
                 </span>
               </div>
-              <div className="rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-3 py-2">
-                <span className="block font-mono text-[9px] tracking-[0.16em] text-cyan-200/80 uppercase">
+              <div className={`rounded-xl border px-3 py-2 ${accentCard}`}>
+                <span className={`block font-mono text-[9px] tracking-[0.16em] uppercase ${accentSoftText}/85`}>
                   Perihelion (q)
                 </span>
-                <span className="mt-0.5 block font-mono text-xs text-white">
+                <span className="mt-0.5 block font-mono text-xs text-white tabular-nums">
                   {target.cometInfo.perihelionAu.toFixed(3)} AU
                 </span>
               </div>
@@ -459,7 +512,7 @@ export default function SkyTelemetryPanel({
                 <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
                   Perihelion Date
                 </span>
-                <span className="mt-0.5 block font-mono text-[11px] text-cyan-200">
+                <span className={`mt-0.5 block font-mono text-[11px] tabular-nums ${accentSoftText}`}>
                   {target.cometInfo.perihelionDateIso}
                 </span>
               </div>
@@ -467,21 +520,21 @@ export default function SkyTelemetryPanel({
                 <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
                   Elong / Tail PA
                 </span>
-                <span className="mt-0.5 block font-mono text-[11px] text-slate-200">
+                <span className="mt-0.5 block font-mono text-[11px] text-slate-200 tabular-nums">
                   {target.cometInfo.elongationDeg.toFixed(1)}° · {Math.round(target.cometInfo.tailPaDeg)}°
                 </span>
               </div>
-              <div className="col-span-2 flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-1.5 font-mono text-[9.5px] text-slate-400">
+              <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-1.5 font-mono text-[9.5px] text-slate-400">
                 <span>Eccentricity e = {target.cometInfo.eccentricity.toFixed(4)}</span>
-                <span className="text-cyan-300/90">NASA/JPL SBDB</span>
+                <span className={accentText}>NASA/JPL SBDB</span>
               </div>
             </>
           )}
 
           {target.type === "meteor" && target.meteorInfo && (
             <>
-              <div className="rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-3 py-2">
-                <span className="block font-mono text-[9px] tracking-[0.16em] text-sky-200/80 uppercase">
+              <div className={`rounded-xl border px-3 py-2 ${accentSkyCard}`}>
+                <span className={`block font-mono text-[9px] tracking-[0.16em] uppercase ${accentSoftText}/85`}>
                   Predicted Rate
                 </span>
                 <span className="mt-0.5 block font-mono text-xs font-semibold text-white tabular-nums">
@@ -492,8 +545,8 @@ export default function SkyTelemetryPanel({
                       : "0 / hr"}
                 </span>
               </div>
-              <div className="rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-3 py-2">
-                <span className="block font-mono text-[9px] tracking-[0.16em] text-sky-200/80 uppercase">
+              <div className={`rounded-xl border px-3 py-2 ${accentSkyCard}`}>
+                <span className={`block font-mono text-[9px] tracking-[0.16em] uppercase ${accentSoftText}/85`}>
                   ZHR (Now / Peak)
                 </span>
                 <span className="mt-0.5 block font-mono text-xs text-white tabular-nums">
@@ -528,9 +581,9 @@ export default function SkyTelemetryPanel({
                   {target.meteorInfo.peakDateIso.replace("T", " ").slice(0, 16)} UTC
                 </span>
               </div>
-              <div className="col-span-2 flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-1.5 font-mono text-[9.5px] text-slate-400">
+              <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-1.5 font-mono text-[9.5px] text-slate-400">
                 <span>Moon {Math.round(target.meteorInfo.moonIllumination * 100)}%</span>
-                <span className="text-sky-300/90">IAU MDC · IMO Working List</span>
+                <span className={accentText}>IAU MDC · IMO Working List</span>
               </div>
             </>
           )}
@@ -648,7 +701,11 @@ export default function SkyTelemetryPanel({
                 <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
                   Distance
                 </span>
-                <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-200">
+                <span
+                  className={`mt-0.5 block font-mono text-[11px] text-slate-200 ${
+                    prestigeMobile ? "break-words leading-snug" : "truncate"
+                  }`}
+                >
                   {distanceLabel || (cProfile?.quadrant ? `Quad ${cProfile.quadrant}` : "—")}
                 </span>
               </div>
@@ -663,8 +720,8 @@ export default function SkyTelemetryPanel({
             target.id === "mars" ||
             target.id === "uranus" ||
             target.id === "neptune") && (
-            <div className="space-y-2 rounded-2xl border border-sky-300/20 bg-white/[0.025] p-3.5">
-              <div className="flex items-center justify-between font-mono text-[9.5px] tracking-[0.14em] text-sky-200 uppercase">
+            <div className={`space-y-2 rounded-2xl border p-3.5 ${accentSkyCard}`}>
+              <div className={`flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px] tracking-[0.14em] uppercase ${accentSoftText}`}>
                 <span>
                   {target.id === "jupiter"
                     ? "Galilean Moons (Live Optics)"
@@ -755,10 +812,14 @@ export default function SkyTelemetryPanel({
                       type="button"
                       onClick={() => onFocusMoon?.(m.azDeg, m.altDeg)}
                       title={`Zoom 1.2° to ${m.name} in Sky Map`}
-                      className="flex cursor-pointer items-center justify-between gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2 py-1.5 text-left transition-colors hover:border-sky-300/40 hover:bg-sky-400/12"
+                      className={`flex cursor-pointer items-center justify-between gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5 text-left transition-colors ${
+                        prestigeMobile
+                          ? "hover:border-[#e8c682]/45 hover:bg-[#e8c682]/14"
+                          : "hover:border-sky-300/40 hover:bg-sky-400/12"
+                      }`}
                     >
                       <span className="truncate font-semibold text-white">{m.name}</span>
-                      <span className="shrink-0 text-sky-300 tabular-nums">
+                      <span className={`shrink-0 tabular-nums ${accentText}`}>
                         {m.separationArcmin.toFixed(1)}′
                       </span>
                     </button>
@@ -770,36 +831,36 @@ export default function SkyTelemetryPanel({
 
         {/* Observer-Local Rise / Transit / Set Schedule */}
         {ephemeris && (
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-3.5">
-            <div className="mb-2 flex items-center justify-between font-mono text-[9px] tracking-[0.18em] text-slate-400 uppercase">
-              <span>Local Schedule ({location.name})</span>
-              <span className="text-slate-500">{tzLabel}</span>
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1 font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
+              <span className="break-words">Local Schedule ({location.name})</span>
+              <span className="shrink-0 text-slate-500">{tzLabel}</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl bg-white/[0.03] py-2">
-                <Sunrise className="mx-auto h-3.5 w-3.5 text-amber-300" />
-                <span className="mt-1 block font-mono text-[9px] text-slate-400">
+            <div className="grid grid-cols-3 gap-1.5 text-center">
+              <div className="rounded-xl bg-white/[0.03] px-1 py-2">
+                <Sunrise className="mx-auto h-3.5 w-3.5 text-[#e8c682]" />
+                <span className="mt-1 block font-mono text-[8.5px] text-slate-400">
                   RISE
                 </span>
-                <span className="block font-mono text-[11px] font-semibold text-white">
+                <span className="block font-mono text-[11px] font-semibold text-white tabular-nums">
                   {ephemeris.riseTime}
                 </span>
               </div>
-              <div className="rounded-xl bg-white/[0.03] py-2">
-                <ArrowUp className="mx-auto h-3.5 w-3.5 text-sky-300" />
-                <span className="mt-1 block font-mono text-[9px] text-slate-400">
+              <div className="rounded-xl bg-white/[0.03] px-1 py-2">
+                <ArrowUp className={`mx-auto h-3.5 w-3.5 ${accentText}`} />
+                <span className="mt-1 block font-mono text-[8.5px] text-slate-400">
                   TRANSIT
                 </span>
-                <span className="block font-mono text-[11px] font-semibold text-white">
+                <span className="block font-mono text-[11px] font-semibold text-white tabular-nums">
                   {ephemeris.transitTime}
                 </span>
               </div>
-              <div className="rounded-xl bg-white/[0.03] py-2">
+              <div className="rounded-xl bg-white/[0.03] px-1 py-2">
                 <Sunset className="mx-auto h-3.5 w-3.5 text-rose-300" />
-                <span className="mt-1 block font-mono text-[9px] text-slate-400">
+                <span className="mt-1 block font-mono text-[8.5px] text-slate-400">
                   SET
                 </span>
-                <span className="block font-mono text-[11px] font-semibold text-white">
+                <span className="block font-mono text-[11px] font-semibold text-white tabular-nums">
                   {ephemeris.setTime}
                 </span>
               </div>
@@ -807,7 +868,7 @@ export default function SkyTelemetryPanel({
             {ephemeris.maxAltitudeDeg !== null && (
               <p className="mt-2 text-center font-mono text-[9.5px] text-slate-400">
                 Max Culmination Altitude:{" "}
-                <span className="text-slate-200">
+                <span className="text-slate-200 tabular-nums">
                   {Math.min(90, ephemeris.maxAltitudeDeg).toFixed(1)}°
                 </span>
               </p>
@@ -819,8 +880,14 @@ export default function SkyTelemetryPanel({
         <p className="text-xs leading-relaxed text-slate-300">{description}</p>
 
         {funFact && (
-          <div className="rounded-2xl border border-sky-400/20 bg-sky-400/[0.06] p-3 text-[11px] leading-relaxed text-sky-100/90">
-            <span className="mb-1 inline-flex items-center gap-1 font-mono text-[9px] tracking-[0.18em] text-sky-300 uppercase">
+          <div
+            className={`rounded-2xl border p-3 text-[11px] leading-relaxed ${
+              prestigeMobile
+                ? "border-[#e8c682]/22 bg-[#e8c682]/[0.06] text-[#f6e4bc]/90"
+                : "border-sky-400/20 bg-sky-400/[0.06] text-sky-100/90"
+            }`}
+          >
+            <span className={`mb-1 inline-flex items-center gap-1 font-mono text-[9px] tracking-[0.18em] uppercase ${accentText}`}>
               <Sparkles className="h-3 w-3" />
               Astrophysics Note
             </span>
@@ -830,13 +897,19 @@ export default function SkyTelemetryPanel({
       </div>
 
       {/* Action Footer */}
-      <div className="flex items-center gap-2 border-t border-white/[0.08] bg-white/[0.02] px-4 py-3">
+      <div
+        className={`flex shrink-0 items-center gap-2 border-t border-white/[0.08] bg-white/[0.02] ${
+          prestigeMobile ? "px-4 py-2.5" : "px-4 py-3"
+        }`}
+      >
         <button
           type="button"
           onClick={() => onCenterCamera(target.azimuthDeg, target.altitudeDeg)}
-          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.06] py-2 text-[11px] font-medium text-white transition-colors hover:bg-white/[0.12]"
+          className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 border border-white/[0.13] bg-white/[0.06] py-2 text-[11px] font-medium text-white transition-colors hover:bg-white/[0.12] active:scale-95 ${
+            prestigeMobile ? "rounded-full" : "rounded-xl"
+          }`}
         >
-          <Crosshair className="h-3.5 w-3.5 text-sky-300" />
+          <Crosshair className={`h-3.5 w-3.5 ${accentText}`} />
           <span>Center</span>
         </button>
 
@@ -844,7 +917,11 @@ export default function SkyTelemetryPanel({
           <button
             type="button"
             onClick={() => onJumpToDate(new Date(target.meteorInfo!.peakDateIso))}
-            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-400 py-2 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-sky-300"
+            className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 py-2 text-[11px] font-semibold text-[#050811] transition-colors active:scale-95 ${
+              prestigeMobile
+                ? "rounded-full bg-[#e8c682] hover:bg-[#f3d99e]"
+                : "rounded-xl bg-sky-400 text-slate-950 hover:bg-sky-300"
+            }`}
           >
             <Clock className="h-3.5 w-3.5" />
             <span>Jump to Peak</span>
@@ -855,7 +932,11 @@ export default function SkyTelemetryPanel({
           <button
             type="button"
             onClick={() => onJumpToDate(new Date(target.fireballInfo!.dateUtcIso))}
-            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-300 py-2 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-amber-200"
+            className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 py-2 text-[11px] font-semibold text-[#050811] transition-colors active:scale-95 ${
+              prestigeMobile
+                ? "rounded-full bg-[#e8c682] hover:bg-[#f3d99e]"
+                : "rounded-xl bg-amber-300 text-slate-950 hover:bg-amber-200"
+            }`}
           >
             <Clock className="h-3.5 w-3.5" />
             <span>Jump to Event</span>
@@ -871,7 +952,11 @@ export default function SkyTelemetryPanel({
           <button
             type="button"
             onClick={() => onJumpToRise(ephemeris.hoursUntilRise! + 0.25)}
-            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-400 py-2 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-sky-300"
+            className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 py-2 text-[11px] font-semibold text-[#050811] transition-colors active:scale-95 ${
+              prestigeMobile
+                ? "rounded-full bg-[#e8c682] hover:bg-[#f3d99e]"
+                : "rounded-xl bg-sky-400 text-slate-950 hover:bg-sky-300"
+            }`}
           >
             <Clock className="h-3.5 w-3.5" />
             <span>Jump to Rise</span>
@@ -883,7 +968,9 @@ export default function SkyTelemetryPanel({
             href={`https://en.wikipedia.org/wiki/${encodeURIComponent(target.name)}_(constellation)`}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-[11px] text-slate-300 hover:bg-white/[0.1] hover:text-white"
+            className={`inline-flex cursor-pointer items-center justify-center gap-1 border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-[11px] text-slate-300 hover:bg-white/[0.12] hover:text-white ${
+              prestigeMobile ? "rounded-full" : "rounded-xl"
+            }`}
             title="Read IAU reference on Wikipedia"
           >
             <ExternalLink className="h-3.5 w-3.5" />

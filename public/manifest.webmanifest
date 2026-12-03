@@ -1,0 +1,19 @@
+{
+  "name": "Bumantara — Sky & Solar System Observatory",
+  "short_name": "Bumantara",
+  "description": "Real-time 360° Sky Map Planetarium and VSOP87 3D Solar System Observatory with native WebXR VR support for Meta Quest.",
+  "start_url": "/vr",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#02050d",
+  "theme_color": "#02050d",
+  "icons": [
+    {
+      "src": "/bumantara-icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

@@ -46,7 +46,7 @@ export interface CometCatalogSnapshot {
   comets: CometOrbitalElements[];
   fetchedAtIso: string;
   epochYear: number;
-  source: "NASA/JPL SBDB + Horizons";
+  source: "NASA/JPL SBDB + Horizons" | "NASA/JPL SBDB";
 }
 
 function formatIsoDay(d: Date): string {
@@ -177,6 +177,22 @@ async function nativeHttpGetJson<T>(url: string): Promise<T | null> {
  * Fetches live full-precision comet orbital elements from NASA/JPL SBDB + Horizons
  * centered on `referenceDate`. Returns cached offline catalog if currently offline.
  */
+async function bundledComets(date: Date): Promise<CometCatalogSnapshot | null> {
+  try {
+    const response = await fetch("/data/jpl-comet-elements.json");
+    if (!response.ok) return null;
+    const payload = await response.json() as JplSbdbQueryResponse & { retrievedAt: string };
+    const jd = date.getTime() / 86400000 + JD_UNIX_EPOCH;
+    const comets = parseJplSbdbCometPayload(payload)
+      .filter(c => Math.abs(c.tpJd - jd) <= 1050)
+      .sort((a, b) => Math.abs(a.tpJd - jd) - Math.abs(b.tpJd - jd));
+    return comets.length ? { comets, fetchedAtIso: payload.retrievedAt,
+      epochYear: date.getUTCFullYear(), source: "NASA/JPL SBDB" } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchOfficialCometCatalog(
   referenceDate: Date = new Date(),
   forceRefresh = false,
@@ -185,6 +201,8 @@ export async function fetchOfficialCometCatalog(
   if (!forceRefresh && isCometCacheFresh(cached)) {
     return cached;
   }
+
+  if (isCapacitorNative() && !navigator.onLine) return cached ?? bundledComets(referenceDate);
 
   try {
     if (isCapacitorNative()) {
@@ -259,5 +277,5 @@ export async function fetchOfficialCometCatalog(
     // Offline or network error — return cached official snapshot if present
   }
 
-  return cached;
+  return cached ?? (isCapacitorNative() ? bundledComets(referenceDate) : null);
 }

@@ -1,225 +1,416 @@
 "use client";
 
-/**
- * MobileHomeDashboard — NASA / JPL Aerospace Flight-Deck Observatory Home for Bumantara.
- *
- * Rendered ONLY inside packaged Capacitor native apps (`isCapacitorNative() === true` / `BUILD_TARGET=mobile`).
- * Web browsers always render the original Cakrapala landing page (`NavbarArc` + `HeroOrbital`).
- *
- * Visual Architecture:
- *  - Deep-space ESO Milky Way panorama with subtle orbital trajectory range rings and
- *    a sapphire-silver orbital Earth horizon limb (zero fantasy/arch motifs, zero bento AI slop).
- *  - Four symmetrical chamfered octagonal spacecraft-viewport modules:
- *      01 SKY MAP · 02 SOLAR SYSTEM · 03 SATELLITES · 04 CODEX
- *  - Live offline topocentric telemetry header & horizon coordinate strip.
- */
-
-import { useEffect, useId, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { OrbitalSettingsIcon } from "@/components/mobile/BumantaraSpaceIcons";
+import { ChevronRight } from "lucide-react";
+import MenuEarth from "./MenuEarth";
+import MobileSettingsModal from "./MobileSettingsModal";
+import SkyLocationModal from "@/components/sky/SkyLocationModal";
 import {
-  PRESET_CITIES,
-  computeSunPosition,
+  OrbitalSettingsIcon,
+  StarCatalogVaultIcon,
+} from "@/components/mobile/BumantaraSpaceIcons";
+import {
+  ConstellationLinesIcon,
+  ObserverPinIcon,
+  OrbitalSatelliteIcon,
+  SolarPlanetsIcon,
+} from "@/components/sky/SkyPremiumIcons";
+import {
   formatObserverClock,
   type ObserverLocation,
 } from "@/lib/astronomy/topocentricSky";
-import { computeMoonObservingReport } from "@/lib/astronomy/moonObserving";
-import { computeElevationTelemetry } from "@/lib/astronomy/observerElevation";
+import { resolveInitialObserverLocation } from "@/lib/astronomy/deviceRegion";
 import {
   getCurrentPositionCrossPlatform,
   triggerLightHaptic,
 } from "@/lib/mobile/nativeBridge";
-import { getBumantaraSettings } from "@/lib/mobile/soundEngine";
-import BumantaraTitleScreen from "./BumantaraTitleScreen";
-import MobileSettingsModal from "./MobileSettingsModal";
+import {
+  getBumantaraSettings,
+  playSfx,
+  syncAmbientAudio,
+} from "@/lib/mobile/soundEngine";
+import { isCapacitorNative } from "@/lib/mobile/runtime";
+import {
+  checkCelestialAssets,
+  downloadCelestialAssets,
+  formatMegabytes,
+  type AssetDownloadProgress,
+} from "@/lib/mobile/assetPatcher";
+
+type LandingAssetPhase = "checking" | "downloading" | "error" | "ready";
 
 const TITLE_ENTERED_SESSION_KEY = "bumantara_title_entered_v1";
 const SKY_LOCATION_STORAGE_KEY = "cakrapala_sky_location_v3";
 
-const DEFAULT_LOCATION: ObserverLocation =
-  PRESET_CITIES.find((c) => c.name === "New York") ?? PRESET_CITIES[0];
+const EN_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const EN_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 
-interface FlightDeckModuleSpec {
-  id: string;
-  href: string;
-  title: string;
-  spec: string;
-  image: string;
-  alt: string;
+type HeroStage = "splash" | "landing" | "menu";
+
+interface RectCenter {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
 }
 
-const FLIGHT_DECK_MODULES: readonly FlightDeckModuleSpec[] = [
-  {
-    id: "skymap",
-    href: "/sky",
-    title: "SKY MAP",
-    spec: "TRUE-NORTH GYRO",
-    image: "/mobile/portal-skymap.jpg",
-    alt: "Celestial Dome Sky Map",
-  },
-  {
-    id: "solarsystem",
-    href: "/solar-system",
-    title: "SOLAR SYSTEM",
-    spec: "VSOP87 3D ORRERY",
-    image: "/mobile/portal-solarsystem.jpg",
-    alt: "Heliocentric Solar System Orrery",
-  },
-  {
-    id: "satellites",
-    href: "/satellites",
-    title: "SATELLITES",
-    spec: "SGP4 FLEET · 1K+",
-    image: "/mobile/portal-satellites.jpg",
-    alt: "Orbital Satellites Telemetry",
-  },
-  {
-    id: "codex",
-    href: "/codex",
-    title: "CODEX",
-    spec: "IAU / NASA ARCHIVE",
-    image: "/mobile/portal-codex.jpg",
-    alt: "Space Codex Deep-Space Archive",
-  },
-] as const;
+interface BrandAnchors {
+  vw: number;
+  vh: number;
+  landingLogo: RectCenter;
+  landingTitle: RectCenter;
+  headerLogo: RectCenter;
+  headerTitle: RectCenter;
+}
 
-/** Crisp 45° chamfered octagonal spacecraft-viewport clip-path (pure aerospace geometry). */
-const AEROSPACE_CHAMFER_CLIP =
-  "polygon(14px 0%, calc(100% - 14px) 0%, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0% calc(100% - 14px), 0% 14px)";
+const SINGLE_LOGO_BASE_PX = 64;
 
-/** Single precision chamfered NASA spacecraft viewport module card. */
-function AerospaceViewportModule({
-  mod,
-  index,
-}: {
-  mod: FlightDeckModuleSpec;
-  index: number;
-}) {
-  const uid = useId().replace(/:/g, "");
-  const strokeGradId = `vp-stroke-${uid}`;
+function toRectCenter(el: HTMLElement | null): RectCenter | null {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  return {
+    cx: r.left + r.width / 2,
+    cy: r.top + r.height / 2,
+    w: r.width,
+    h: r.height,
+  };
+}
 
-  return (
-    <Link
-      href={mod.href}
-      onClick={() => void triggerLightHaptic()}
-      style={{ animationDelay: `${50 + index * 65}ms` }}
-      className="animate-bumantara-card group relative flex h-full w-full items-center justify-center transition-transform duration-200 ease-out hover:-translate-y-0.5 active:scale-[0.97]"
-    >
-      <div className="relative h-full max-h-[340px] w-full max-w-[235px]">
-        {/* Chamfered Spacecraft Window Surface */}
-        <div
-          style={{ clipPath: AEROSPACE_CHAMFER_CLIP }}
-          className="relative h-full w-full overflow-hidden bg-[#03060e] shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
-        >
-          <Image
-            src={mod.image}
-            alt={mod.alt}
-            fill
-            sizes="(max-width: 1024px) 24vw, 240px"
-            priority
-            className="object-cover object-center transition-transform duration-700 ease-out group-hover:scale-[1.045]"
-          />
+function formatEnglishDateAndZone(
+  date: Date,
+  loc: ObserverLocation,
+): { dateLabel: string; timeWithZone: string } {
+  const clock = formatObserverClock(date, loc, false);
 
-          {/* Clean Optical Vignette for High-Contrast Aerospace Telemetry */}
-          <div
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#02050c]/65 via-transparent to-[#02050c]/95"
-            aria-hidden="true"
-          />
+  let dateLabel = clock.dateStr;
+  if (loc.timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: loc.timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        weekday: "short",
+      }).formatToParts(date);
+      const y = Number(parts.find((p) => p.type === "year")?.value ?? date.getUTCFullYear());
+      const m = Number(parts.find((p) => p.type === "month")?.value ?? 1) - 1;
+      const d = Number(parts.find((p) => p.type === "day")?.value ?? 1);
+      const localMidday = new Date(Date.UTC(y, m, d, 12, 0, 0));
+      dateLabel = `${EN_DAYS[localMidday.getUTCDay()]}, ${d} ${EN_MONTHS[m]} ${y}`;
+    } catch {
+      // Fall back to numeric offset below
+    }
+  } else {
+    const shifted = new Date(date.getTime() + loc.timezoneOffsetHours * 3_600_000);
+    dateLabel = `${EN_DAYS[shifted.getUTCDay()]}, ${shifted.getUTCDate()} ${EN_MONTHS[shifted.getUTCMonth()]} ${shifted.getUTCFullYear()}`;
+  }
 
-          {/* Subtle Press Illumination */}
-          <div
-            className="pointer-events-none absolute inset-0 bg-sky-300/0 transition-colors duration-200 group-active:bg-sky-300/[0.08]"
-            aria-hidden="true"
-          />
+  let utcTag = clock.tzLabel.replace(/^GMT/, "UTC");
+  if (utcTag === "UTC") utcTag = "UTC+0";
 
-          {/* Bottom Aerospace Instrument Title Block */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 px-3.5 pb-3.5">
-            <div className="mb-2 flex items-center gap-2">
-              <span className="h-px flex-1 bg-gradient-to-r from-[#e8c682]/65 to-transparent" />
-              <span className="h-1 w-1 bg-[#e8c682]/80" />
-            </div>
-            <h2 className="font-[family-name:var(--font-orbitron)] text-[11.5px] font-semibold tracking-[0.20em] text-white sm:text-[12.5px]">
-              {mod.title}
-            </h2>
-            <p className="mt-0.5 font-mono text-[8.5px] tracking-[0.18em] text-slate-300/75 uppercase sm:text-[9px]">
-              {mod.spec}
-            </p>
-          </div>
-        </div>
+  let zoneShort = "";
+  if (loc.timeZone) {
+    try {
+      const shortParts = new Intl.DateTimeFormat("en-US", {
+        timeZone: loc.timeZone,
+        timeZoneName: "short",
+      }).formatToParts(date);
+      const cand = shortParts.find((p) => p.type === "timeZoneName")?.value ?? "";
+      if (cand && !cand.startsWith("GMT") && !cand.startsWith("UTC")) {
+        zoneShort = cand;
+      }
+    } catch {
+      // Ignore
+    }
+  }
 
-        {/* Crisp Vector Metallic Chamfered Octagon Bevel & Corner Registration Ticks */}
-        <svg
-          viewBox="0 0 200 280"
-          preserveAspectRatio="none"
-          fill="none"
-          className="pointer-events-none absolute inset-0 h-full w-full"
-          aria-hidden="true"
-        >
-          <defs>
-            <linearGradient id={strokeGradId} x1="0" y1="0" x2="200" y2="280" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#e2e8f0" stopOpacity="0.55" />
-              <stop offset="45%" stopColor="#38bdf8" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#e8c682" stopOpacity="0.62" />
-            </linearGradient>
-          </defs>
-          <polygon
-            points="12,1 188,1 199,12 199,268 188,279 12,279 1,268 1,12"
-            stroke={`url(#${strokeGradId})`}
-            strokeWidth="1.1"
-            vectorEffect="non-scaling-stroke"
-          />
-          {/* Subtle Precision NASA Corner Bevel Highlights */}
-          <polyline
-            points="1,26 1,12 12,1 26,1"
-            stroke="#f8fafc"
-            strokeOpacity="0.72"
-            strokeWidth="1.4"
-            vectorEffect="non-scaling-stroke"
-          />
-          <polyline
-            points="174,279 188,279 199,268 199,254"
-            stroke="#e8c682"
-            strokeOpacity="0.82"
-            strokeWidth="1.4"
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
-      </div>
-    </Link>
-  );
+  const timeWithZone = zoneShort
+    ? `${clock.time} ${zoneShort} (${utcTag})`
+    : `${clock.time} (${utcTag})`;
+
+  return { dateLabel, timeWithZone };
+}
+
+const subscribeToHydration = () => () => {};
+const clientSnapshot = () => true;
+const serverSnapshot = () => false;
+
+function shouldStartOnLanding(): boolean {
+  try {
+    return (
+      getBumantaraSettings().showTitleOnLaunch &&
+      window.sessionStorage.getItem(TITLE_ENTERED_SESSION_KEY) !== "1"
+    );
+  } catch {
+    return true;
+  }
 }
 
 export default function MobileHomeDashboard() {
-  const [location, setLocation] = useState<ObserverLocation>(DEFAULT_LOCATION);
-  const [nowDate, setNowDate] = useState(() => new Date());
+  const hydrated = useSyncExternalStore(
+    subscribeToHydration,
+    clientSnapshot,
+    serverSnapshot,
+  );
+
+  const [location, setLocation] = useState<ObserverLocation>(() =>
+    resolveInitialObserverLocation(SKY_LOCATION_STORAGE_KEY),
+  );
+  const [clockDate, setClockDate] = useState(() => new Date());
+  const nowDate = hydrated ? clockDate : null;
+
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLocationOpen, setIsLocationOpen] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [initialAssetCheckDone, setInitialAssetCheckDone] = useState(false);
+  const [assetPhase, setAssetPhase] = useState<LandingAssetPhase>("checking");
+  const [assetProgress, setAssetProgress] = useState<AssetDownloadProgress | null>(null);
+  const [assetMissingCount, setAssetMissingCount] = useState(0);
+  const syncRunIdRef = useRef(0);
 
-  // Show cinematic Milky Way Title Screen once per cold launch (respects user Setting)
-  const [showTitleGate, setShowTitleGate] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    try {
-      if (!getBumantaraSettings().showTitleOnLaunch) return false;
-      return window.sessionStorage.getItem(TITLE_ENTERED_SESSION_KEY) !== "1";
-    } catch {
-      return true;
+  // Unified 3-stage lifecycle: "splash" (centered icon) -> "landing" (upper sky) -> "menu" (top-left header)
+  const [stageOverride, setStageOverride] = useState<HeroStage | null>(null);
+  const stage: HeroStage =
+    stageOverride ?? (!hydrated ? "splash" : shouldStartOnLanding() ? "splash" : "menu");
+  const inMenu = stage === "menu";
+  const isLanding = stage === "landing";
+  const isNative = hydrated && isCapacitorNative();
+  const effectiveAssetPhase: LandingAssetPhase = !isNative
+    ? "ready"
+    : !initialAssetCheckDone
+      ? "checking"
+      : assetPhase;
+  const canEnterFromLanding = effectiveAssetPhase === "ready";
+
+  const runAssetSync = useCallback(async () => {
+    if (!isCapacitorNative()) {
+      setInitialAssetCheckDone(true);
+      setAssetPhase("ready");
+      setAssetProgress(null);
+      setAssetMissingCount(0);
+      return;
     }
-  });
-  const [enterWaveKey, setEnterWaveKey] = useState(0);
 
-  const handleDismissTitleGate = () => {
+    const myRun = ++syncRunIdRef.current;
+    setAssetPhase("checking");
+    setAssetMissingCount(0);
+
+    const check = await checkCelestialAssets();
+    if (myRun !== syncRunIdRef.current) return;
+    setInitialAssetCheckDone(true);
+
+    if (check.totalFiles === 0 || check.isComplete) {
+      setAssetPhase("ready");
+      setAssetProgress(null);
+      setAssetMissingCount(0);
+      return;
+    }
+
+    // Missing HD assets detected (fresh install, post-uninstall, or after Clear/Reset) ->
+    // keep user on Landing and download real missing packs automatically with live byte progress.
+    try {
+      window.sessionStorage.removeItem(TITLE_ENTERED_SESSION_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+    setStageOverride("landing");
+    setAssetMissingCount(check.missingFiles);
+    setAssetProgress({
+      downloadedBytes: check.installedBytes,
+      totalBytes: check.totalBytes,
+      completedFiles: check.installedFiles,
+      totalFiles: check.totalFiles,
+      category: "HD Celestial Packs",
+      percent:
+        check.totalBytes > 0
+          ? Math.min(99, Math.round((check.installedBytes / check.totalBytes) * 100))
+          : 0,
+    });
+    setAssetPhase("downloading");
+
+    try {
+      const res = await downloadCelestialAssets((p) => {
+        if (myRun !== syncRunIdRef.current) return;
+        setAssetProgress(p);
+      });
+      if (myRun !== syncRunIdRef.current) return;
+
+      const verified = await checkCelestialAssets();
+      if (myRun !== syncRunIdRef.current) return;
+
+      if (verified.isComplete && res.failedCount === 0) {
+        setAssetProgress({
+          downloadedBytes: verified.installedBytes,
+          totalBytes: verified.totalBytes,
+          completedFiles: verified.totalFiles,
+          totalFiles: verified.totalFiles,
+          category: "All packs verified",
+          percent: 100,
+        });
+        setAssetMissingCount(0);
+        window.dispatchEvent(new Event("bumantara:assets-ready"));
+        // Let the user clearly observe 100% completion before revealing TAP ANYWHERE TO START
+        window.setTimeout(() => {
+          if (myRun !== syncRunIdRef.current) return;
+          setAssetPhase("ready");
+          setAssetProgress(null);
+        }, 320);
+      } else {
+        setAssetMissingCount(Math.max(verified.missingFiles, res.failedCount));
+        setAssetPhase("error");
+      }
+    } catch {
+      if (myRun !== syncRunIdRef.current) return;
+      const verified = await checkCelestialAssets();
+      if (myRun !== syncRunIdRef.current) return;
+      setAssetMissingCount(verified.missingFiles || check.missingFiles);
+      setAssetPhase("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated || !isCapacitorNative()) return;
+    const id = window.setTimeout(() => {
+      void runAssetSync();
+    }, 0);
+    return () => {
+      window.clearTimeout(id);
+      syncRunIdRef.current += 1;
+    };
+  }, [hydrated, runAssetSync]);
+
+  // Anchor refs for true single-element shared-element continuity (ZERO duplicate logos!)
+  const rootRef = useRef<HTMLDivElement>(null);
+  const landingLogoSlotRef = useRef<HTMLDivElement>(null);
+  const landingTitleSlotRef = useRef<HTMLSpanElement>(null);
+  const headerLogoSlotRef = useRef<HTMLDivElement>(null);
+  const headerTitleSlotRef = useRef<HTMLSpanElement>(null);
+  const [anchors, setAnchors] = useState<BrandAnchors | null>(null);
+  const [transitionsArmed, setTransitionsArmed] = useState(false);
+  const gpsRequestedRef = useRef(false);
+
+  const handleSceneReady = useCallback(() => {
+    setSceneReady(true);
+  }, []);
+
+  // Measure real slot rects so the single logo & wordmark glide with sub-pixel accuracy on every screen/cutout
+  const measureAnchors = useCallback(() => {
+    const ll = toRectCenter(landingLogoSlotRef.current);
+    const lt = toRectCenter(landingTitleSlotRef.current);
+    const hl = toRectCenter(headerLogoSlotRef.current);
+    const ht = toRectCenter(headerTitleSlotRef.current);
+    if (!ll || !lt || !hl || !ht) return;
+    setAnchors({
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      landingLogo: ll,
+      landingTitle: lt,
+      headerLogo: hl,
+      headerTitle: ht,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    measureAnchors();
+    const rafId = requestAnimationFrame(() => {
+      measureAnchors();
+      setTransitionsArmed(true);
+    });
+    const t1 = window.setTimeout(measureAnchors, 220);
+    const t2 = window.setTimeout(measureAnchors, 600);
+
+    const onResize = () => measureAnchors();
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && rootRef.current) {
+      ro = new ResizeObserver(measureAnchors);
+      ro.observe(rootRef.current);
+    }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      ro?.disconnect();
+    };
+  }, [measureAnchors]);
+
+  // Smooth Splash -> Landing handoff right as WebGL frame 0 paints (with 950ms safety fallback)
+  useEffect(() => {
+    if (!hydrated || stage !== "splash") return;
+    if (sceneReady) {
+      const t = window.setTimeout(() => {
+        setStageOverride((prev) => (prev === null || prev === "splash" ? "landing" : prev));
+      }, 45);
+      return () => window.clearTimeout(t);
+    }
+    const fallback = window.setTimeout(() => {
+      setStageOverride((prev) => (prev === null || prev === "splash" ? "landing" : prev));
+    }, 950);
+    return () => window.clearTimeout(fallback);
+  }, [hydrated, sceneReady, stage]);
+
+  const handleSelectLocation = useCallback((loc: ObserverLocation, isManualPick = false) => {
+    const nextLoc: ObserverLocation = isManualPick
+      ? { ...loc, elevationSource: loc.elevationSource === "gps" ? "gps" : "manual" }
+      : loc;
+    setLocation(nextLoc);
+    try {
+      window.localStorage.setItem(SKY_LOCATION_STORAGE_KEY, JSON.stringify(nextLoc));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleEnterExploration = () => {
+    if (inMenu || !canEnterFromLanding) return;
+    playSfx("enter");
+    syncAmbientAudio();
+    void triggerLightHaptic();
     try {
       window.sessionStorage.setItem(TITLE_ENTERED_SESSION_KEY, "1");
     } catch {
       // Ignore storage failures
     }
-    setShowTitleGate(false);
-    setEnterWaveKey((k) => k + 1);
+    setStageOverride("menu");
   };
 
-  // Android hardware Back closes Settings modal first before double-back exit
+  // Hardware Back closes active modals first before double-back exit
   useEffect(() => {
     const onNativeBack = (e: Event) => {
+      if (isLocationOpen) {
+        e.preventDefault();
+        setIsLocationOpen(false);
+        return;
+      }
       if (isSettingsOpen) {
         e.preventDefault();
         setIsSettingsOpen(false);
@@ -227,153 +418,464 @@ export default function MobileHomeDashboard() {
     };
     window.addEventListener("cakrapala:back", onNativeBack);
     return () => window.removeEventListener("cakrapala:back", onNativeBack);
-  }, [isSettingsOpen]);
+  }, [isLocationOpen, isSettingsOpen]);
 
+  // Real-time clock refresh (every 15s + instant sync on app resume)
   useEffect(() => {
-    const id = window.setInterval(() => setNowDate(new Date()), 60_000);
-    return () => window.clearInterval(id);
+    const refresh = () => {
+      if (!document.hidden) setClockDate(new Date());
+    };
+    const id = window.setInterval(refresh, 15_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, []);
 
+  // Load saved location on mount; request real OS GPS permission right on first launch
+  // (after Splash -> Landing glide settles so the native permission dialog never stutters the intro)
   useEffect(() => {
+    if (!hydrated || stage === "splash") return;
     let active = true;
-    const initLoc = () => {
-      try {
-        const saved = localStorage.getItem(SKY_LOCATION_STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved) as ObserverLocation;
-          if (parsed && typeof parsed.latitude === "number" && parsed.name) {
-            if (active) setLocation(parsed);
-            return;
-          }
-        }
-      } catch {
-        // Ignore storage errors
-      }
 
-      void getCurrentPositionCrossPlatform({ timeoutMs: 8000, maximumAgeMs: 120000 })
-        .then((coords) => {
+    let savedManual = false;
+    try {
+      const saved = window.localStorage.getItem(SKY_LOCATION_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ObserverLocation;
+        if (parsed && typeof parsed.latitude === "number" && parsed.name) {
+          queueMicrotask(() => {
+            if (active) setLocation(parsed);
+          });
+          savedManual = parsed.elevationSource === "manual";
+        }
+      } else {
+        queueMicrotask(() => {
+          if (active) setLocation(resolveInitialObserverLocation(SKY_LOCATION_STORAGE_KEY));
+        });
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (savedManual || gpsRequestedRef.current) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const delayMs = stage === "landing" ? 680 : 120;
+    const timerId = window.setTimeout(() => {
+      if (!active || gpsRequestedRef.current) return;
+      gpsRequestedRef.current = true;
+
+      void getCurrentPositionCrossPlatform({ timeoutMs: 10000, maximumAgeMs: 60000 })
+        .then(async (coords) => {
           if (!active) return;
+          const lat = Math.round(coords.latitude * 10000) / 10000;
+          const lon = Math.round(coords.longitude * 10000) / 10000;
           const hasAlt =
             typeof coords.altitude === "number" && Number.isFinite(coords.altitude);
-          setLocation({
-            name: "Current GPS",
-            country: "Live Fix",
-            latitude: Math.round(coords.latitude * 10000) / 10000,
-            longitude: Math.round(coords.longitude * 10000) / 10000,
-            timezoneOffsetHours: -new Date().getTimezoneOffset() / 60,
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
-            elevationMeters: hasAlt ? Math.round(coords.altitude as number) : 10,
-            elevationSource: hasAlt ? "gps" : "preset",
-          });
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          const offsetHours = -new Date().getTimezoneOffset() / 60;
+
+          let cityName = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? "N" : "S"}, ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? "E" : "W"}`;
+          let countryName = tz?.split("/")[0] || "GPS";
+
+          try {
+            const res = await fetch(
+              `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&localityLanguage=en`,
+            );
+            if (res.ok) {
+              const geo = (await res.json()) as {
+                city?: string;
+                locality?: string;
+                principalSubdivision?: string;
+                countryName?: string;
+              };
+              const resolvedCity = geo.city || geo.locality || geo.principalSubdivision;
+              if (resolvedCity) cityName = resolvedCity;
+              if (geo.countryName) countryName = geo.countryName;
+            }
+          } catch {
+            // Keep offline GPS coordinates cleanly
+          }
+
+          if (!active) return;
+          const gpsLoc: ObserverLocation = {
+            name: cityName,
+            country: countryName,
+            latitude: lat,
+            longitude: lon,
+            timezoneOffsetHours: offsetHours,
+            timeZone: tz,
+            elevationMeters: hasAlt ? Math.round(coords.altitude as number) : 15,
+            elevationSource: "gps",
+          };
+          handleSelectLocation(gpsLoc, false);
         })
         .catch(() => {
-          // Keep default cleanly
+          // Keep IANA timezone / previously saved location cleanly if user denies permission
         });
-    };
+    }, delayMs);
 
-    queueMicrotask(initLoc);
     return () => {
       active = false;
+      window.clearTimeout(timerId);
     };
-  }, []);
+  }, [hydrated, stage, handleSelectLocation]);
 
-  const elev = location.elevationMeters ?? 10;
-  const elevTelemetry = useMemo(() => computeElevationTelemetry(elev), [elev]);
-  const solar = useMemo(
-    () => computeSunPosition(nowDate, location.latitude, location.longitude, elev),
-    [nowDate, location.latitude, location.longitude, elev],
-  );
-  const moonReport = useMemo(
-    () => computeMoonObservingReport(nowDate, location),
-    [nowDate, location],
-  );
-  const localClock = useMemo(
-    () => formatObserverClock(nowDate, location, false),
+  const statusClock = useMemo(
+    () => (nowDate ? formatEnglishDateAndZone(nowDate, location) : null),
     [nowDate, location],
   );
 
-  const latLabel = `${Math.abs(location.latitude).toFixed(2)}°${location.latitude >= 0 ? "N" : "S"}`;
-  const lonLabel = `${Math.abs(location.longitude).toFixed(2)}°${location.longitude >= 0 ? "E" : "W"}`;
+  const locationDisplay =
+    location.country && location.country !== location.name
+      ? `${location.name}, ${location.country}`
+      : location.name;
+
+  const portalCards = useMemo(
+    () => [
+      {
+        href: "/sky",
+        title: "SKY MAP",
+        image: "/mobile/portal-skymap.jpg",
+        hoverBorder: "hover:border-sky-300/45 active:border-sky-300/55",
+        icon: <ConstellationLinesIcon className="h-[18px] w-[18px] shrink-0 text-sky-200/90 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" />,
+      },
+      {
+        href: "/solar-system",
+        title: "SOLAR SYSTEM",
+        image: "/mobile/portal-solarsystem.jpg",
+        hoverBorder: "hover:border-[#e8c682]/45 active:border-[#e8c682]/55",
+        icon: <SolarPlanetsIcon className="h-[18px] w-[18px] shrink-0 text-[#f3dfb8] drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" />,
+      },
+      {
+        href: "/satellites",
+        title: "SATELLITES",
+        image: "/mobile/portal-satellites.jpg",
+        hoverBorder: "hover:border-sky-300/45 active:border-sky-300/55",
+        icon: <OrbitalSatelliteIcon className="h-[18px] w-[18px] shrink-0 text-sky-200/90 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" />,
+      },
+      {
+        href: "/codex",
+        title: "CODEX",
+        image: "/mobile/portal-codex.jpg",
+        hoverBorder: "hover:border-[#e8c682]/45 active:border-[#e8c682]/55",
+        icon: <StarCatalogVaultIcon className="h-[18px] w-[18px] shrink-0 text-[#f3dfb8] drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" />,
+      },
+    ],
+    [],
+  );
+
+  // Compute exact GPU transform for the SINGLE persistent circular logo
+  const singleLogoStyle = useMemo<React.CSSProperties>(() => {
+    if (!anchors) {
+      return {
+        left: "50%",
+        top: "50%",
+        transform: "translate3d(-50%, -50%, 0) scale(1.32)",
+        opacity: 1,
+      };
+    }
+
+    let cx = anchors.vw / 2;
+    let cy = anchors.vh / 2;
+    let scale = 86 / SINGLE_LOGO_BASE_PX;
+
+    if (stage === "landing") {
+      cx = anchors.landingLogo.cx;
+      cy = anchors.landingLogo.cy;
+      scale = anchors.landingLogo.w / SINGLE_LOGO_BASE_PX;
+    } else if (stage === "menu") {
+      cx = anchors.headerLogo.cx;
+      cy = anchors.headerLogo.cy;
+      scale = anchors.headerLogo.w / SINGLE_LOGO_BASE_PX;
+    }
+
+    return {
+      left: 0,
+      top: 0,
+      transform: `translate3d(${cx - SINGLE_LOGO_BASE_PX / 2}px, ${cy - SINGLE_LOGO_BASE_PX / 2}px, 0) scale(${scale})`,
+      opacity: 1,
+    };
+  }, [anchors, stage]);
+
+  // Compute exact GPU transform for the SINGLE persistent BUMANTARA wordmark
+  const singleTitleStyle = useMemo<React.CSSProperties>(() => {
+    if (!anchors) {
+      return {
+        left: "50%",
+        top: "50%",
+        transform: "translate3d(-50%, 40px, 0) scale(0.92)",
+        opacity: 0,
+      };
+    }
+
+    const baseW = anchors.landingTitle.w;
+    const baseH = anchors.landingTitle.h;
+    let cx = anchors.vw / 2;
+    let cy = anchors.vh / 2 + 60;
+    let scale = 0.92;
+    let opacity = 0;
+
+    if (stage === "landing") {
+      cx = anchors.landingTitle.cx;
+      cy = anchors.landingTitle.cy;
+      scale = 1;
+      opacity = 1;
+    } else if (stage === "menu") {
+      cx = anchors.headerTitle.cx;
+      cy = anchors.headerTitle.cy;
+      scale = anchors.headerTitle.w / Math.max(baseW, 1);
+      opacity = 1;
+    }
+
+    return {
+      left: 0,
+      top: 0,
+      transform: `translate3d(${cx - baseW / 2}px, ${cy - baseH / 2}px, 0) scale(${scale})`,
+      opacity,
+    };
+  }, [anchors, stage]);
+
+  const sharedMotionClass = transitionsArmed
+    ? "transition-[transform,opacity] duration-[680ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+    : "transition-none";
 
   return (
-    <div className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#02040a] text-slate-100 select-none px-safe pt-safe pb-safe">
-      {/* AAA Cinematic Cold-Launch Milky Way Title Gate (once per app session) */}
-      {showTitleGate && <BumantaraTitleScreen onEnter={handleDismissTitleGate} />}
+    <div
+      ref={rootRef}
+      className="relative flex h-[100dvh] w-screen flex-col justify-between overflow-hidden bg-[#000104] text-slate-100 select-none px-safe pt-safe pb-safe"
+    >
+      {/* Persistent Real-Time Country-Locked 8K Orbital Earth + 8K ESO Milky Way */}
+      <MenuEarth
+        observerLatDeg={location.latitude}
+        observerLonDeg={location.longitude}
+        inMenu={inMenu}
+        onSceneReady={handleSceneReady}
+      />
 
-      {/* ── Layer 1: Gargantua Relativistic Black Hole Cinematic Backdrop ─── */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+      {/* Subtle Top Optical Scrim in Home so header chrome stays crisp above raised Earth horizon */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 top-0 z-[5] h-20 bg-gradient-to-b from-[#000104]/80 via-[#000104]/36 to-transparent transition-opacity duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          inMenu ? "opacity-100" : "opacity-0"
+        }`}
+      />
+
+      {/* ── SINGLE SHARED-ELEMENT BRAND (1 Logo + 1 Wordmark across Splash -> Landing -> Home) ── */}
+      <div
+        aria-hidden="true"
+        style={singleLogoStyle}
+        className={`pointer-events-none fixed z-20 h-16 w-16 origin-center overflow-hidden rounded-full border border-[#e8c682]/42 bg-[#000104] shadow-[0_0_24px_rgba(232,198,130,0.20),0_12px_30px_rgba(0,0,0,0.88)] will-change-transform ${sharedMotionClass}`}
+      >
         <Image
-          src="/mobile/home-blackhole-bg.jpg"
-          alt=""
+          src="/bumantara-icon.jpg"
+          alt="Bumantara"
           fill
           priority
-          sizes="100vw"
-          className="scale-[1.03] object-cover object-center opacity-[0.58] saturate-[1.05]"
+          sizes="96px"
+          className="object-cover"
         />
-        {/* Balanced cinematic obsidian scrim: lets accretion ring glow while preserving 100% UI legibility */}
-        <div className="absolute inset-0 bg-gradient-to-b from-[#02040a]/78 via-[#02040a]/38 to-[#02040a]/88" />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(2,4,10,0.72)_100%)]" />
       </div>
 
-      {/* ── Layer 2: Precision NASA Orbital Telemetry Range Rings ─────────── */}
-      <svg
-        viewBox="0 0 1200 540"
-        preserveAspectRatio="xMidYMid slice"
-        fill="none"
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        aria-hidden="true"
+      <h1
+        style={singleTitleStyle}
+        className={`pointer-events-none fixed z-20 origin-center whitespace-nowrap pl-[0.36em] font-[family-name:var(--font-orbitron)] text-xl font-normal tracking-[0.36em] text-white [text-shadow:0_2px_12px_rgba(0,1,4,0.98),0_0_28px_rgba(0,1,4,0.88)] will-change-transform sm:text-[26px] ${sharedMotionClass}`}
       >
-        {/* Fine Aerospace Range-Ring Trajectories */}
-        <circle cx="600" cy="480" r="415" stroke="#e8c682" strokeOpacity="0.10" strokeWidth="0.8" />
-        <circle
-          cx="600"
-          cy="480"
-          r="485"
-          stroke="#cbd5e1"
-          strokeOpacity="0.08"
-          strokeWidth="0.7"
-          strokeDasharray="3 8"
-        />
+        BUMANTARA
+      </h1>
 
-        {/* Subtle Horizontal Flight-Deck Reference Hairline */}
-        <line x1="48" y1="270" x2="1152" y2="270" stroke="#e8c682" strokeOpacity="0.06" strokeWidth="0.75" />
-      </svg>
+      {/* ── LANDING HERO ANCHORS + SUBTITLE + TAP ANYWHERE TO START ── */}
+      <div
+        aria-hidden={!isLanding}
+        className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-between pt-[6.5vh] pb-[4.5vh] sm:pt-[8vh]"
+      >
+        {/* Invisible geometry slots reserving exact Landing coordinates for the single logo & wordmark */}
+        <div className="flex flex-col items-center text-center">
+          <div
+            ref={landingLogoSlotRef}
+            aria-hidden="true"
+            className="invisible h-12 w-12 sm:h-14 sm:w-14"
+          />
+          <span
+            ref={landingTitleSlotRef}
+            aria-hidden="true"
+            className="invisible mt-2.5 whitespace-nowrap pl-[0.36em] font-[family-name:var(--font-orbitron)] text-xl font-normal tracking-[0.36em] sm:text-[26px]"
+          >
+            BUMANTARA
+          </span>
 
-      {/* ── Layer 3: NASA Mission Control Minimalist Top Header ───────────── */}
-      <header className="relative z-10 flex shrink-0 items-center justify-between border-b border-white/[0.08] px-3.5 py-2 sm:px-6">
-        <div className="flex items-center gap-2.5 sm:gap-3">
-          <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-[#e8c682]/40 bg-[#02040a] shadow-[0_0_12px_rgba(232,198,130,0.22)] sm:h-8 sm:w-8">
-            <Image
-              src="/bumantara-icon.jpg"
-              alt="Bumantara"
-              width={32}
-              height={32}
-              className="h-full w-full object-cover"
-            />
-          </div>
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="font-[family-name:var(--font-orbitron)] text-[12px] font-semibold tracking-[0.34em] text-white sm:text-[13px]">
-              BUMANTARA
-            </h1>
-            <span className="hidden h-3 w-px bg-white/20 md:inline-block" />
-            <span className="hidden font-mono text-[9px] tracking-[0.24em] text-sky-300/75 uppercase md:inline">
-              Space Observatory
-            </span>
-          </div>
+          <p
+            style={{ transitionDelay: isLanding ? "160ms" : "0ms" }}
+            className={`mt-1.5 pl-[0.34em] text-[9px] font-medium tracking-[0.34em] text-slate-100/92 uppercase [text-shadow:0_2px_10px_rgba(0,1,4,0.98),0_0_20px_rgba(0,1,4,0.86)] transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:text-[10px] ${
+              isLanding
+                ? "translate-y-0 opacity-100"
+                : inMenu
+                  ? "-translate-y-2 opacity-0"
+                  : "translate-y-2 opacity-0"
+            }`}
+          >
+            SKY &amp; SOLAR SYSTEM OBSERVATORY
+          </p>
         </div>
 
-        {/* Clean Inline Live Telemetry + Settings Trigger */}
-        <div className="flex items-center gap-3 font-mono text-[10px] tracking-[0.10em] text-slate-300/85 sm:gap-3.5">
-          <div className="hidden items-center gap-2 sm:flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
-            <span className="max-w-[115px] truncate text-white">{location.name}</span>
-            <span className="text-white/20">·</span>
-            <span className="tabular-nums text-sky-300/90">{elevTelemetry.elevationMeters}m</span>
-            <span className="hidden text-white/20 md:inline">·</span>
-            <span className="hidden tabular-nums text-slate-300 md:inline">{localClock.time}</span>
-          </div>
+        {/* Bottom Prompt / Real On-Demand Celestial Asset Downloader */}
+        <div
+          style={{ transitionDelay: isLanding ? "260ms" : "0ms" }}
+          className={`flex flex-col items-center justify-center transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            isLanding ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
+          }`}
+        >
+          {effectiveAssetPhase === "downloading" && assetProgress ? (
+            <div className="pointer-events-auto w-[min(88vw,360px)] space-y-2 rounded-2xl border border-[#e8c682]/28 bg-[#030712]/80 px-4 py-3 shadow-[0_14px_38px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-xl">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
+                <span className="truncate font-semibold tracking-[0.12em] text-[#f6e4bc] uppercase">
+                  Downloading additional pack
+                </span>
+                <span className="shrink-0 font-bold text-white tabular-nums">
+                  {assetProgress.percent}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.12]">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#cfa760] via-[#f4ddb0] to-white transition-[width] duration-200"
+                  style={{ width: `${Math.max(1, assetProgress.percent)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono text-[9.5px] text-slate-300 tabular-nums">
+                <span className="truncate text-slate-300/90">
+                  {assetProgress.category} · {formatMegabytes(assetProgress.downloadedBytes)} /{" "}
+                  {formatMegabytes(assetProgress.totalBytes)}
+                </span>
+                <span className="shrink-0 text-slate-400">
+                  {assetProgress.completedFiles}/{assetProgress.totalFiles}
+                </span>
+              </div>
+            </div>
+          ) : effectiveAssetPhase === "checking" ? (
+            <div className="flex items-center justify-center gap-3">
+              <span className="h-px w-8 bg-gradient-to-r from-transparent to-[#e8c682]/45 sm:w-12" />
+              <span className="pl-[0.24em] font-mono text-[10px] tracking-[0.24em] text-[#f3dfb8]/90 uppercase drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
+                VERIFYING ADDITIONAL PACK
+              </span>
+              <span className="h-px w-8 bg-gradient-to-l from-transparent to-[#e8c682]/45 sm:w-12" />
+            </div>
+          ) : effectiveAssetPhase === "error" ? (
+            <div className="pointer-events-auto relative z-40 flex flex-col items-center gap-2.5 rounded-2xl border border-[#e8c682]/26 bg-[#030712]/82 px-4 py-3 text-center shadow-[0_14px_38px_rgba(0,0,0,0.75)] backdrop-blur-xl">
+              <span className="font-mono text-[10px] tracking-[0.10em] text-amber-200 uppercase">
+                {assetMissingCount > 0
+                  ? `${assetMissingCount} HD files need internet to download`
+                  : "Unable to reach celestial asset server"}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    void runAssetSync();
+                  }}
+                  className="cursor-pointer rounded-xl border border-[#e8c682]/55 bg-[#e8c682]/18 px-3.5 py-1.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-[#f6e4bc] uppercase transition-colors hover:bg-[#e8c682]/28 active:scale-95"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    setAssetPhase("ready");
+                    setAssetProgress(null);
+                  }}
+                  className="cursor-pointer rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-1.5 font-mono text-[10px] font-medium tracking-[0.14em] text-slate-200 uppercase transition-colors hover:bg-white/[0.12] active:scale-95"
+                >
+                  Continue Offline
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-center gap-4">
+              <span className="h-px w-11 bg-gradient-to-r from-transparent to-white/40 sm:w-16" />
+              <span className="animate-pulse-slow pl-[0.28em] text-[10px] font-medium tracking-[0.28em] text-slate-100/90 uppercase drop-shadow-[0_2px_14px_rgba(0,0,0,0.98)] motion-reduce:animate-none sm:text-[11px]">
+                TAP ANYWHERE TO START
+              </span>
+              <span className="h-px w-11 bg-gradient-to-l from-transparent to-white/40 sm:w-16" />
+            </div>
+          )}
+        </div>
+      </div>
 
-          <span className="hidden h-3.5 w-px bg-white/15 sm:inline-block" />
+      {/* Zero-Delay Full-Screen Interactive Trigger on Landing (only active once ready) */}
+      {!inMenu && canEnterFromLanding && (
+        <button
+          type="button"
+          data-sfx="enter"
+          onClick={handleEnterExploration}
+          aria-label="Tap anywhere to start Bumantara"
+          className="absolute inset-0 z-30 cursor-pointer appearance-none bg-transparent focus-visible:outline-offset-[-6px]"
+        />
+      )}
+
+      {/* ── MAIN MENU TOP HEADER BAR (contains invisible slots where the single logo & wordmark dock) ── */}
+      <header
+        inert={!inMenu}
+        className="relative z-10 flex shrink-0 items-center justify-between px-4 pt-2 sm:px-6 sm:pt-2.5"
+      >
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+          {/* Invisible docking slots measured for sub-pixel shared-element landing */}
+          <div
+            ref={headerLogoSlotRef}
+            aria-hidden="true"
+            className="invisible h-7 w-7 shrink-0 sm:h-8 sm:w-8"
+          />
+          <span
+            ref={headerTitleSlotRef}
+            aria-hidden="true"
+            className="invisible shrink-0 whitespace-nowrap pl-[0.36em] font-[family-name:var(--font-orbitron)] text-[10.5px] font-normal tracking-[0.36em] sm:text-[13px]"
+          >
+            BUMANTARA
+          </span>
+
+          {/* Secondary header descriptor glides in smoothly as the single wordmark docks */}
+          <span
+            style={{ transitionDelay: inMenu ? "220ms" : "0ms" }}
+            className={`hidden h-3 w-px bg-white/20 transition-all duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:inline-block ${
+              inMenu ? "scale-y-100 opacity-100" : "scale-y-0 opacity-0"
+            }`}
+          />
+          <span
+            style={{ transitionDelay: inMenu ? "260ms" : "0ms" }}
+            className={`hidden truncate text-[10.5px] font-medium tracking-[0.06em] text-slate-200/80 drop-shadow-[0_1px_10px_rgba(0,0,0,0.95)] transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:inline ${
+              inMenu ? "translate-x-0 opacity-100" : "-translate-x-2 opacity-0"
+            }`}
+          >
+            Sky &amp; Solar System Observatory
+          </span>
+        </div>
+
+        {/* Real Functional Actions Only: Location Picker + Settings */}
+        <div
+          style={{ transitionDelay: inMenu ? "160ms" : "0ms" }}
+          className={`flex shrink-0 items-center gap-2 transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            inMenu
+              ? "translate-y-0 opacity-100"
+              : "pointer-events-none -translate-y-2 opacity-0"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              void triggerLightHaptic();
+              setIsLocationOpen(true);
+            }}
+            aria-label="Choose Observation Location"
+            title="Observation Location"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/[0.13] bg-[#030814]/52 text-sky-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_6px_18px_rgba(0,0,0,0.45)] backdrop-blur-md transition-all duration-200 hover:border-sky-300/45 hover:text-white active:scale-95 sm:h-9 sm:w-9"
+          >
+            <ObserverPinIcon className="h-4 w-4" />
+          </button>
 
           <button
             type="button"
@@ -381,51 +883,148 @@ export default function MobileHomeDashboard() {
               void triggerLightHaptic();
               setIsSettingsOpen(true);
             }}
-            aria-label="Open Bumantara Settings"
+            aria-label="Bumantara Settings"
             title="Settings"
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-sky-200/90 transition-all hover:bg-sky-400/[0.10] hover:text-white active:scale-90"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/[0.13] bg-[#030814]/52 text-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_6px_18px_rgba(0,0,0,0.45)] backdrop-blur-md transition-all duration-200 hover:border-[#e8c682]/45 hover:text-white active:scale-95 sm:h-9 sm:w-9"
           >
-            <OrbitalSettingsIcon className="h-[20px] w-[20px]" />
+            <OrbitalSettingsIcon className="h-[17px] w-[17px]" />
           </button>
         </div>
       </header>
 
-      {/* ── Layer 4: 4 Precision Chamfered Aerospace Viewports ────────────── */}
-      <main
-        key={enterWaveKey}
-        className={`relative z-10 mx-auto grid min-h-0 w-full max-w-[1060px] flex-1 grid-cols-4 items-center gap-2.5 px-3.5 py-3 transition-opacity duration-500 sm:gap-4 sm:px-6 sm:py-4 md:gap-5 ${
-          showTitleGate ? "opacity-0" : "opacity-100"
-        }`}
+      {/* ── MAIN MENU: Unobstructed 8K Earth Horizon + 4 Quiet Prestige Cards + Live Pill ── */}
+      <div
+        inert={!inMenu}
+        className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1080px] flex-1 flex-col justify-end px-4 pb-2.5 sm:px-6 sm:pb-3"
       >
-        {FLIGHT_DECK_MODULES.map((mod, idx) => (
-          <AerospaceViewportModule key={mod.id} mod={mod} index={idx} />
-        ))}
-      </main>
+        <div className="space-y-2.5 sm:space-y-3">
+          <main className="grid grid-cols-4 gap-2.5 sm:gap-3.5 md:gap-4">
+            {portalCards.map((card, idx) => (
+              <Link
+                key={card.href}
+                href={card.href}
+                onClick={() => void triggerLightHaptic()}
+                style={{ transitionDelay: inMenu ? `${120 + idx * 45}ms` : "0ms" }}
+                className={`group relative flex h-[clamp(104px,31vh,150px)] flex-col justify-between overflow-hidden rounded-[18px] border border-white/[0.13] bg-[#030711]/75 shadow-[0_18px_38px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-md transition-all duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:-translate-y-0.5 active:scale-[0.975] ${card.hoverBorder} ${
+                  inMenu
+                    ? "translate-y-0 scale-100 opacity-100"
+                    : "pointer-events-none translate-y-4 scale-[0.98] opacity-0"
+                }`}
+              >
+                <Image
+                  src={card.image}
+                  alt={card.title}
+                  fill
+                  priority
+                  sizes="25vw"
+                  className="object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#02050d]/98 via-[#02050d]/42 to-[#02050d]/15"
+                />
+                {/* Clean Top-Left Celestial Emblem (zero clutter / zero numbering) */}
+                <div className="relative z-10 flex items-center justify-between px-3 pt-2.5 sm:px-3.5 sm:pt-3">
+                  {card.icon}
+                </div>
+                {/* Sculptural 2-Line Responsive Fauna Thin Label (never truncates) */}
+                <div className="relative z-10 flex items-end justify-between gap-1.5 px-3 pb-2.5 sm:px-3.5 sm:pb-3">
+                  <span className="font-[family-name:var(--font-orbitron)] text-[clamp(12px,1.85vw,16px)] leading-[1.22] font-normal tracking-[0.08em] text-white uppercase text-balance [text-shadow:0_2px_10px_rgba(0,1,4,0.96),0_0_18px_rgba(0,1,4,0.82)] sm:tracking-[0.10em]">
+                    {card.title}
+                  </span>
+                  <ChevronRight className="mb-0.5 h-3.5 w-3.5 shrink-0 text-slate-300/75 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-white" />
+                </div>
+              </Link>
+            ))}
+          </main>
 
-      {/* ── Layer 5: Lower Orbital Horizon Ephemeris Telemetry Bar ────────── */}
-      <footer className="pointer-events-none relative z-10 flex shrink-0 items-center justify-center gap-3 pb-1.5 font-mono text-[9px] tracking-[0.20em] text-slate-300/75 uppercase sm:pb-2 sm:text-[9.5px]">
-        <span className="hidden tabular-nums text-slate-400 sm:inline">
-          {latLabel} · {lonLabel}
-        </span>
-        <span className="hidden text-white/20 sm:inline">|</span>
-        <span className="tabular-nums text-sky-200/90">
-          SUN {solar.altitudeDeg >= 0 ? "+" : ""}
-          {solar.altitudeDeg.toFixed(0)}°
-        </span>
-        <span className="text-white/20">|</span>
-        <span className="tabular-nums text-[#e8c682]/90">
-          {moonReport.totalMoonlessHours > 0
-            ? `DARK WINDOW ${moonReport.totalMoonlessHours.toFixed(1)}H`
-            : moonReport.darknessRating}
-        </span>
-        <span className="hidden text-white/20 md:inline">|</span>
-        <span className="hidden text-slate-400 md:inline">OFFLINE EPHEMERIS</span>
-      </footer>
+          {/* Clean Centered Live Telemetry Pill Bar */}
+          <footer
+            style={{ transitionDelay: inMenu ? "280ms" : "0ms" }}
+            className={`flex justify-center transition-all duration-[500ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              inMenu
+                ? "translate-y-0 opacity-100"
+                : "pointer-events-none translate-y-2.5 opacity-0"
+            }`}
+          >
+            <div className="inline-flex max-w-full items-center gap-2.5 rounded-full border border-white/[0.11] bg-[#030712]/78 px-3.5 py-1.5 text-[10px] text-slate-200 shadow-[0_10px_28px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-xl sm:gap-3 sm:px-4 sm:text-[11px]">
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/14 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-[0.10em] text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)] motion-reduce:animate-none" />
+                LIVE
+              </span>
+
+              {statusClock && (
+                <>
+                  <span className="hidden h-3 w-px bg-white/15 sm:inline-block" />
+                  <span className="hidden shrink-0 text-slate-200/88 sm:inline">
+                    {statusClock.dateLabel}
+                  </span>
+                  <span className="h-3 w-px bg-white/15" />
+                  <span className="shrink-0 font-medium tabular-nums text-white">
+                    {statusClock.timeWithZone}
+                  </span>
+                </>
+              )}
+
+              <span className="h-3 w-px bg-white/15" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setIsLocationOpen(true);
+                }}
+                title="Tap to change observation location"
+                className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 truncate text-sky-200/95 transition-colors hover:text-white"
+              >
+                <ObserverPinIcon className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span className="truncate">{locationDisplay}</span>
+              </button>
+
+              {isNative && (effectiveAssetPhase === "downloading" || assetMissingCount > 0) && (
+                <>
+                  <span className="h-3 w-px bg-white/15" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      setIsSettingsOpen(true);
+                    }}
+                    title="Manage Additional Celestial Data Pack"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#e8c682]/35 bg-[#e8c682]/14 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#f6e4bc] tabular-nums transition-colors hover:bg-[#e8c682]/24 active:scale-95"
+                  >
+                    {effectiveAssetPhase === "downloading" && assetProgress
+                      ? `Downloading ${assetProgress.percent}%`
+                      : `Pack · ${assetMissingCount} pending`}
+                  </button>
+                </>
+              )}
+            </div>
+          </footer>
+        </div>
+      </div>
+
+      {/* Location Selector Modal (switches country/city & rotates Earth immediately) */}
+      <SkyLocationModal
+        isOpen={isLocationOpen}
+        onClose={() => setIsLocationOpen(false)}
+        location={location}
+        observationDate={nowDate ?? new Date()}
+        onSelectLocation={(loc) => handleSelectLocation(loc, true)}
+      />
 
       <MobileSettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onReplayTitleScreen={() => setShowTitleGate(true)}
+        onReplayTitleScreen={() => {
+          setStageOverride("landing");
+          void runAssetSync();
+        }}
+        onAssetsChanged={() => {
+          void checkCelestialAssets().then((res) => {
+            setAssetMissingCount(res.missingFiles);
+          });
+        }}
       />
     </div>
   );

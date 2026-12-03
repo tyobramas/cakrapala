@@ -4,7 +4,7 @@ const config: CapacitorConfig = {
   appId: "com.cakrapala.observatory",
   appName: "Bumantara",
   webDir: "out",
-  backgroundColor: "#01030a",
+  backgroundColor: "#000104",
   server: {
     // Use standard https scheme on Android & capacitor scheme on iOS for secure WebGL/Geolocation APIs
     androidScheme: "https",
@@ -13,19 +13,19 @@ const config: CapacitorConfig = {
   ios: {
     contentInset: "automatic",
     preferredContentMode: "mobile",
-    backgroundColor: "#01030a",
+    backgroundColor: "#000104",
   },
   android: {
-    backgroundColor: "#01030a",
+    // MainActivity owns the Android system splash and its WebView frame callback.
+    includePlugins: ["@capacitor/app", "@capacitor/geolocation", "@capacitor/haptics"],
+    backgroundColor: "#000104",
     allowMixedContent: false,
     captureInput: true,
   },
   plugins: {
     SplashScreen: {
-      // On Android, MainActivity renders our full-bleed Milky Way native splash overlay directly
-      // (avoiding Android 12 SplashScreen API's solid-black trap); iOS still uses SplashScreen.hide().
-      launchShowDuration: 0,
-      launchAutoHide: true,
+      launchAutoHide: false,
+      launchFadeOutDuration: 0,
       backgroundColor: "#000104",
       androidSplashResourceName: "splash",
       androidScaleType: "CENTER_CROP",

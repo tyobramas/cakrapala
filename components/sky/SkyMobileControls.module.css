@@ -1,0 +1,340 @@
+.viewport {
+  --sky-control-size: 46px;
+  --sky-safe-top: max(env(safe-area-inset-top, 0px), var(--native-safe-top));
+  --sky-safe-right: max(env(safe-area-inset-right, 0px), var(--native-safe-right));
+  --sky-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--native-safe-bottom));
+  --sky-safe-left: max(env(safe-area-inset-left, 0px), var(--native-safe-left));
+  /* Symmetric tight edge margin: floating glass chips hug both top & bottom edges with zero dark bars */
+  --sky-header-pad: var(--sky-safe-top);
+  --sky-dock-pad: max(0px, calc(var(--sky-safe-bottom) * 0.25));
+  --sky-dock-top: calc(var(--sky-control-size) + var(--sky-dock-pad));
+  --sky-header-bottom: calc(var(--sky-control-size) + var(--sky-header-pad));
+  --sky-gold: #ecd4a4;
+  --sky-edge: rgb(236 212 164 / 28%);
+  --sky-glass: rgb(9 17 25 / 55%);
+  --sky-panel: rgb(9 17 25 / 77%);
+  --sky-button-radius: 12px;
+  --sky-button-ink: #edf3f8;
+  --sky-button-edge: rgb(212 228 242 / 24%);
+  --sky-chip-fill: linear-gradient(160deg, rgb(10 18 30 / 70%), rgb(3 8 16 / 78%));
+}
+
+.panel,
+.zoomPortrait,
+.restore,
+.coordinatesPortrait {
+  color: #f7f3ea;
+  backdrop-filter: blur(10px) saturate(125%);
+}
+
+/* Header & dock are NOT bars anymore: transparent rails whose only visible parts are the glass chips */
+.header,
+.dock {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 30;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding-inline: calc(var(--sky-safe-left) + 6px) calc(var(--sky-safe-right) + 6px);
+  background: none;
+  color: #f7f3ea;
+  pointer-events: none;
+}
+
+.header > *,
+.dock > * {
+  pointer-events: auto;
+}
+
+.header {
+  top: 0;
+  padding-top: var(--sky-header-pad);
+}
+
+.dock {
+  bottom: 0;
+  z-index: 44;
+  padding-bottom: var(--sky-dock-pad);
+}
+
+.control {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  min-width: 44px;
+  min-height: var(--sky-control-size);
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-inline: 12px;
+  color: var(--sky-button-ink);
+  cursor: pointer;
+  transition: color 150ms;
+}
+
+.control::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 4px 3px;
+  border: 1px solid transparent;
+  border-radius: var(--sky-button-radius);
+  pointer-events: none;
+  transition: background-color 150ms, border-color 150ms;
+}
+
+.dock > .control::before,
+.header > .control::before {
+  border-color: var(--sky-button-edge);
+  background: var(--sky-chip-fill);
+  box-shadow: inset 0 1px rgb(255 255 255 / 14%), 0 6px 18px rgb(0 0 0 / 38%);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+}
+
+/* Top-left cluster (back + location) mirrors the bottom-left cluster (menu + search);
+   top-right (clock + rotate) mirrors bottom-right (zoom + hide). */
+.header > .location {
+  flex: 0 1 auto;
+  max-width: min(46vw, 320px);
+  margin-inline-end: auto;
+}
+
+.dockPortrait > :is(.menuTrigger, .searchTrigger)::before {
+  inset-inline: max(3px, calc(50% - 53px));
+}
+
+.dockEnd {
+  color: #cfdfeb;
+}
+
+.control:active::before,
+.control[aria-expanded="true"]::before {
+  border-color: rgb(232 208 165 / 62%);
+  background: linear-gradient(155deg, rgb(112 90 54 / 72%), rgb(46 36 20 / 78%));
+}
+
+@media (hover: hover) {
+  .control:hover::before {
+    border-color: rgb(199 222 238 / 38%);
+    background-color: rgb(160 196 223 / 14%);
+  }
+}
+
+.menuTrigger[aria-expanded="true"] {
+  color: var(--sky-gold);
+}
+
+.control:focus-visible,
+.panel button:focus-visible {
+  outline: 2px solid var(--sky-gold);
+  outline-offset: -2px;
+}
+
+.panelHeading h2:focus {
+  outline: none;
+}
+
+.control:disabled {
+  cursor: wait;
+  opacity: .6;
+}
+
+.icon,
+.moonPhase {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.icon {
+  background-color: currentColor;
+  -webkit-mask: var(--sky-icon) center / contain no-repeat;
+  mask: var(--sky-icon) center / contain no-repeat;
+}
+
+.coordinates {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 3vw, 40px);
+  padding-inline: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 6px rgb(0 0 0 / 85%), 0 0 2px rgb(0 0 0 / 70%);
+}
+
+.coordinates > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.coordinates .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--sky-gold);
+}
+
+.coordinatesPortrait {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: calc(var(--sky-safe-left) + 12px);
+  min-height: 28px;
+  background: var(--sky-glass);
+}
+
+.zoomPortrait,
+.restore {
+  position: absolute;
+  right: calc(var(--sky-safe-right) + 12px);
+  bottom: calc(100% + 10px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--sky-button-edge);
+  border-radius: calc(var(--sky-button-radius) + 2px);
+  background: linear-gradient(150deg, rgb(39 61 79 / 63%), rgb(13 27 41 / 58%));
+  box-shadow: inset 0 1px rgb(230 242 250 / 9%), 0 2px 8px rgb(6 17 27 / 18%);
+}
+
+.zoomPortrait .control + .control::after {
+  position: absolute;
+  inset: 0 10px auto;
+  height: 1px;
+  background: var(--sky-button-edge);
+  content: "";
+  pointer-events: none;
+}
+
+.restore {
+  position: absolute;
+  z-index: 35;
+  bottom: calc(var(--sky-dock-pad) + 5px);
+}
+
+.panel {
+  position: absolute;
+  z-index: 45;
+  bottom: calc(var(--sky-dock-top) + 9px);
+  left: calc(var(--sky-safe-left) + 12px);
+  width: min(var(--sky-panel-width, 310px), calc(100% - var(--sky-safe-left) - var(--sky-safe-right) - 24px));
+  max-height: calc(100% - var(--sky-header-bottom) - var(--sky-dock-top) - 18px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--sky-edge);
+  background: var(--sky-panel);
+  box-shadow: 0 10px 36px rgb(0 0 0 / 26%);
+  backdrop-filter: blur(10px) saturate(115%);
+  scrollbar-color: rgb(236 212 164 / 45%) transparent;
+}
+
+.panelHeading,
+.row {
+  display: flex;
+  min-height: var(--sky-control-size);
+  align-items: center;
+  gap: 10px;
+  padding-inline: 12px;
+  border-bottom: 1px solid rgb(255 255 255 / 13%);
+}
+
+.panelHeading .control:last-child {
+  margin-inline-end: -12px;
+}
+
+.row {
+  width: calc(100% - 8px);
+  margin-inline: 4px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: var(--sky-button-radius);
+  color: var(--sky-button-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.row:where(:hover, :active, [aria-pressed="true"]) {
+  background-color: rgb(160 196 223 / 12%);
+}
+
+:is(.timePanel, .widePanel) button:not(.control) {
+  border-radius: var(--sky-button-radius);
+}
+
+.status {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--sky-gold);
+}
+
+.status[data-live="true"] {
+  background: #72edba;
+}
+
+.location {
+  justify-content: flex-start;
+  flex-shrink: 1;
+}
+
+.widePanel {
+  --sky-panel-width: 525px;
+}
+
+.timePanel {
+  --sky-panel-width: 430px;
+}
+
+.menuPortrait {
+  width: min(310px, calc(100% - var(--sky-safe-left) - var(--sky-safe-right) - 70px));
+}
+
+.dockPortrait > .menuTrigger,
+.dockPortrait > .searchTrigger {
+  flex: 1;
+}
+
+.layerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  gap: 5px;
+}
+
+.targetPanel {
+  position: absolute;
+  bottom: calc(var(--sky-dock-top) + 9px);
+  max-height: min(68%, calc(100% - var(--sky-header-bottom) - var(--sky-dock-top) - 18px));
+}
+
+@media (orientation: landscape) {
+  .targetPanel {
+    top: calc(var(--sky-header-bottom) + 9px);
+    right: calc(var(--sky-safe-right) + 12px);
+    left: auto;
+    width: min(46vw, 368px);
+    max-height: none;
+    padding: 0;
+  }
+}
+
+.restoreHint {
+  position: absolute;
+  z-index: 35;
+  right: calc(var(--sky-safe-right) + 66px);
+  bottom: calc(var(--sky-dock-pad) + 12px);
+  left: calc(var(--sky-safe-left) + 12px);
+  width: fit-content;
+  margin-inline: auto;
+  padding: 6px 10px;
+  background: var(--sky-panel);
+  color: #f7f3ea;
+  font-size: 12px;
+  pointer-events: none;
+}

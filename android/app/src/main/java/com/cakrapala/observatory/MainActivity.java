@@ -6,11 +6,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
+import androidx.core.splashscreen.SplashScreenViewProvider;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -25,19 +28,39 @@ import java.util.Locale;
 import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
+    private SplashScreenViewProvider launchCover;
+    private boolean firstFrameReady;
+    private boolean sceneReady;
+    private boolean fallbackScheduled;
     private float lastSafeTop = 0f;
     private float lastSafeRight = 0f;
     private float lastSafeBottom = 0f;
     private float lastSafeLeft = 0f;
 
+    private final class BumantaraBootInterface {
+        @JavascriptInterface
+        public void onSceneReady() {
+            runOnUiThread(() -> {
+                sceneReady = true;
+                firstFrameReady = true;
+                releaseLaunchCoverIfReady();
+            });
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        // Android 12+ OS Splash transitions cleanly & directly into our animated Milky Way Title Screen (no double splash)
-        SplashScreen.installSplashScreen(this);
-
+        SplashScreen splash = SplashScreen.installSplashScreen(this);
         registerPlugin(SkyOrientationPlugin.class);
         registerPlugin(AssetPackPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // Keep the system-provided artwork over the drawing WebView until its
+        // compositor acknowledges the local page. Neither callback has a fixed order.
+        splash.setOnExitAnimationListener(cover -> {
+            launchCover = cover;
+            releaseLaunchCoverIfReady();
+        });
 
         // Edge-to-edge obsidian canvas extending cleanly into display cutout areas
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -47,11 +70,37 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
             webView.setBackgroundColor(Color.parseColor("#000104"));
+            webView.addJavascriptInterface(new BumantaraBootInterface(), "BumantaraBoot");
 
             // Transparent local file interceptor: serves on-demand downloaded celestial textures
             // directly from `filesDir/bumantara_assets/` with zero changes to Three.js / Image loaders
             webView.setWebViewClient(
                 new BridgeWebViewClient(this.bridge) {
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        super.onPageFinished(view, url);
+                        if ("about:blank".equals(url)) return;
+                        injectSafeAreaIntoWebView();
+                        if (!firstFrameReady) {
+                            view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                                @Override
+                                public void onComplete(long requestId) {
+                                    firstFrameReady = true;
+                                    if (sceneReady) {
+                                        releaseLaunchCoverIfReady();
+                                    } else if (!fallbackScheduled) {
+                                        fallbackScheduled = true;
+                                        // Safety cap so splash never hangs even if WebGL or sub-route skips MenuEarth
+                                        view.postDelayed(() -> {
+                                            sceneReady = true;
+                                            releaseLaunchCoverIfReady();
+                                        }, 900);
+                                    }
+                                }
+                            });
+                        }
+                    }
+
                     @Override
                     public WebResourceResponse shouldInterceptRequest(
                         WebView view,
@@ -123,6 +172,28 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.requestApplyInsets(decor);
     }
 
+    private void releaseLaunchCoverIfReady() {
+        if (firstFrameReady && sceneReady && launchCover != null) {
+            SplashScreenViewProvider cover = launchCover;
+            launchCover = null;
+            float scale = android.provider.Settings.Global.getFloat(getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            if (scale == 0f) {
+                cover.remove();
+                return;
+            }
+            View coverView = cover.getView();
+            coverView.animate()
+                .alpha(0f)
+                .scaleX(1.035f)
+                .scaleY(1.035f)
+                .setDuration(360)
+                .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .withEndAction(cover::remove)
+                .start();
+        }
+    }
+
     private static String guessMimeType(String path) {
         String lower = path.toLowerCase(Locale.US);
         if (lower.endsWith(".webp")) return "image/webp";
@@ -170,7 +241,7 @@ public class MainActivity extends BridgeActivity {
 
         final String js = String.format(
             Locale.US,
-            "(function(){var r=document.documentElement;" +
+            "(function(){var r=document.documentElement;if(!r)return;" +
                 "r.style.setProperty('--native-safe-top','%.1fpx');" +
                 "r.style.setProperty('--native-safe-right','%.1fpx');" +
                 "r.style.setProperty('--native-safe-bottom','%.1fpx');" +

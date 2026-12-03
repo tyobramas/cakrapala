@@ -59,7 +59,13 @@ import {
   createSolarComets,
   type SolarCometManager,
 } from "@/lib/babylon/createComets";
+import {
+  createSolarSystemVrController,
+  type SolarSystemVrHandle,
+  type SolarVrStateSnapshot,
+} from "@/lib/babylon/solarSystemVr";
 import type { CometOrbitalElements } from "@/lib/astronomy/topocentricComets";
+import type { SolarTimePresetId } from "@/lib/astronomy/solarSystemPhysics";
 
 import { PLANET_DATA, SUN_DATA } from "@/lib/astronomy/planetData";
 import {
@@ -94,20 +100,33 @@ export type SolarSystemSceneHandle = {
   zoomOut: () => void;
   syncToNow: () => void;
   setEpochDate: (date: Date) => void;
+  enterVr: () => Promise<void>;
+  exitVr: () => Promise<void>;
 };
 
 type Props = {
   isPaused: boolean;
   /** Real simulated Earth days elapsed per real-world second. */
   daysPerSecond: number;
+  timePresetId?: SolarTimePresetId;
   showOrbits: boolean;
   showLabels: boolean;
   showComets?: boolean;
   comets?: CometOrbitalElements[];
+  selectedCometId?: string | null;
   selectedPlanetId?: PlanetId | null;
+  simDateStr?: string;
+  activeTelemetry?: LivePlanetTelemetry | null;
   onPlanetSelected: (id: PlanetId | null) => void;
   onCometSelected?: (cometId: string | null) => void;
   onEphemerisUpdate?: (snapshot: EphemerisSnapshot) => void;
+  onVrTogglePause?: () => void;
+  onVrTimePresetChange?: (presetId: SolarTimePresetId) => void;
+  onVrToggleOrbits?: () => void;
+  onVrToggleLabels?: () => void;
+  onVrToggleComets?: () => void;
+  onVrResetOverview?: () => void;
+  onVrStateChange?: (inVr: boolean) => void;
 };
 
 type SimRef = {
@@ -133,14 +152,25 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
     {
       isPaused,
       daysPerSecond,
+      timePresetId = "live",
       showOrbits,
       showLabels,
       showComets = true,
       comets = [],
       selectedPlanetId,
+      selectedCometId = null,
+      simDateStr = "",
+      activeTelemetry = null,
       onPlanetSelected,
       onCometSelected,
       onEphemerisUpdate,
+      onVrTogglePause,
+      onVrTimePresetChange,
+      onVrToggleOrbits,
+      onVrToggleLabels,
+      onVrToggleComets,
+      onVrResetOverview,
+      onVrStateChange,
     },
     ref
   ) {
@@ -166,6 +196,36 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
     const labelsRef = useRef<LabelMap | null>(null);
     const asteroidBeltRef = useRef<AsteroidBeltHandle | null>(null);
     const cometManagerRef = useRef<SolarCometManager | null>(null);
+    const vrControllerRef = useRef<SolarSystemVrHandle | null>(null);
+
+    const vrCallbacksRef = useRef({
+      onVrTogglePause,
+      onVrTimePresetChange,
+      onVrToggleOrbits,
+      onVrToggleLabels,
+      onVrToggleComets,
+      onVrResetOverview,
+      onVrStateChange,
+    });
+    useEffect(() => {
+      vrCallbacksRef.current = {
+        onVrTogglePause,
+        onVrTimePresetChange,
+        onVrToggleOrbits,
+        onVrToggleLabels,
+        onVrToggleComets,
+        onVrResetOverview,
+        onVrStateChange,
+      };
+    }, [
+      onVrTogglePause,
+      onVrTimePresetChange,
+      onVrToggleOrbits,
+      onVrToggleLabels,
+      onVrToggleComets,
+      onVrResetOverview,
+      onVrStateChange,
+    ]);
 
     const simEpochMsRef = useRef<number>(Date.now());
     const forceRefreshEpochRef = useRef<boolean>(false);
@@ -219,7 +279,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
     // Sync loaded NASA/JPL 3D comets into Babylon scene cleanly without recreating planets/starfield
     useEffect(() => {
       const scene = sceneRef.current;
-      if (!scene) return;
+      if (!scene || !loadingState.isReady) return;
       cometManagerRef.current?.dispose();
       cometManagerRef.current = null;
       if (comets.length > 0) {
@@ -235,7 +295,24 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
         );
         cometManagerRef.current = mgr;
       }
-    }, [comets]);
+    }, [comets, loadingState.isReady]);
+
+    useEffect(() => {
+      selectedCometIdRef.current = selectedCometId;
+      const manager = cometManagerRef.current;
+      if (!manager) return;
+      const curDate = new Date(simEpochMsRef.current);
+      manager.select(selectedCometId, curDate);
+      manager.update(curDate, simRef.current.showComets, simRef.current.showOrbits);
+      if (selectedCometId) {
+        const node = manager.getNode(selectedCometId);
+        if (node) {
+          node.computeWorldMatrix(true);
+          trackedNodeRef.current = node;
+          prevTrackedPosRef.current = node.getAbsolutePosition().clone();
+        }
+      }
+    }, [selectedCometId, comets, loadingState.isReady]);
 
     useEffect(() => {
       if (orbitMeshesRef.current) {
@@ -321,33 +398,82 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
       []
     );
 
+    const selectedCometIdRef = useRef<string | null>(selectedCometId);
+
     useEffect(() => {
       if (!sceneRef.current) return;
+      // Avoid overwriting active comet camera tracking when switching from a planet to a comet
+      if (!selectedPlanetId && selectedCometIdRef.current) {
+        if (orbitMeshesRef.current) highlightSelectedOrbit(orbitMeshesRef.current, null);
+        if (labelsRef.current) setLabelsVisible(labelsRef.current, simRef.current.showLabels, null);
+        return;
+      }
       initiateCameraFocus(selectedPlanetId ?? null, false);
     }, [selectedPlanetId, initiateCameraFocus]);
+
+    useEffect(() => {
+      const snapshot: SolarVrStateSnapshot = {
+        isPaused,
+        timePresetId,
+        showOrbits,
+        showLabels,
+        showComets,
+        selectedPlanetId: selectedPlanetId ?? null,
+        simDateStr,
+        telemetry: activeTelemetry,
+      };
+      vrControllerRef.current?.updateState(snapshot);
+    }, [
+      isPaused,
+      timePresetId,
+      showOrbits,
+      showLabels,
+      showComets,
+      selectedPlanetId,
+      simDateStr,
+      activeTelemetry,
+    ]);
 
     // ── Imperative Controls ───────────────────────────────────────────────────
     useImperativeHandle(
       ref,
       () => ({
         resetCamera() {
+          selectedCometIdRef.current = null;
+          cometManagerRef.current?.select(null);
           initiateCameraFocus(null, true);
+          vrControllerRef.current?.focusBody(null);
         },
         deselectPlanet() {
+          selectedCometIdRef.current = null;
+          cometManagerRef.current?.select(null);
           initiateCameraFocus(null, false);
           onPlanetSelectedRef.current(null);
+          vrControllerRef.current?.focusBody(null);
         },
         focusPlanet(id: PlanetId | null) {
+          if (id) {
+            selectedCometIdRef.current = null;
+            cometManagerRef.current?.select(null);
+          }
           initiateCameraFocus(id, false);
+          vrControllerRef.current?.focusBody(id);
         },
         focusComet(cometId: string | null) {
+          selectedCometIdRef.current = cometId;
           const camera = cameraRef.current;
-          if (!camera || !cometId) {
+          const manager = cometManagerRef.current;
+          if (!camera || !cometId || !manager) {
+            manager?.select(null);
             initiateCameraFocus(null, false);
             return;
           }
-          const node = cometManagerRef.current?.getNode(cometId);
+          const curDate = new Date(simEpochMsRef.current);
+          manager.select(cometId, curDate);
+          manager.update(curDate, true, simRef.current.showOrbits);
+          const node = manager.getNode(cometId);
           if (!node) return;
+          node.computeWorldMatrix(true);
           camera.inertialRadiusOffset = 0;
           camera.inertialPanningX = 0;
           camera.inertialPanningY = 0;
@@ -391,6 +517,12 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           simEpochMsRef.current = Date.now();
           forceRefreshEpochRef.current = true;
         },
+        async enterVr() {
+          await vrControllerRef.current?.enterVr();
+        },
+        async exitVr() {
+          await vrControllerRef.current?.exitVr();
+        },
       }),
       [initiateCameraFocus]
     );
@@ -403,8 +535,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
       let isCancelled = false;
       let cleanupControls: (() => void) | null = null;
 
-      const initScene = async () => {
-        await new Promise((r) => setTimeout(r, 16));
+      const initScene = () => {
         if (isCancelled) return;
 
         let rig: ReturnType<typeof createScene>;
@@ -421,27 +552,9 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
         cameraRef.current = camera;
 
         if (isCancelled) return;
-        setLoadingState({
-          progress: 35,
-          status: "Aligning IAU J2000 Galactic Sphere",
-          isReady: false,
-        });
-
-        await new Promise((r) => setTimeout(r, 16));
-        if (isCancelled) return;
-
         createStarfield(scene);
         const sunHandle = createSun(scene);
         sunHandleRef.current = sunHandle;
-
-        setLoadingState({
-          progress: 65,
-          status: "Solving VSOP87 Elliptical Planetary Orbits",
-          isReady: false,
-        });
-
-        await new Promise((r) => setTimeout(r, 16));
-        if (isCancelled) return;
 
         const now = new Date();
         simEpochMsRef.current = now.getTime();
@@ -465,6 +578,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           if (id === "earth") {
             // Exact real-time GMST rotation phase so day/night terminator matches real cities to < 0.05°
             pRig.mesh.rotation.y = computeEarthRotationY(now);
+            pRig.update?.(0, now);
             if (pRig.moonMesh && pRig.moonOrbitRadius) {
               computeMoonEclipticDirection(now, moonDirTmp);
               pRig.moonMesh.position.copyFrom(
@@ -478,13 +592,6 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           telemetry: initialTelemetry,
         });
 
-        setLoadingState({
-          progress: 88,
-          status: "Initializing Main Belt & Telemetry",
-          isReady: false,
-        });
-
-        await new Promise((r) => setTimeout(r, 16));
         if (isCancelled) return;
 
         const labels = createLabels(scene, planetRigs);
@@ -507,7 +614,9 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
             ? 0
             : deltaSeconds * simRef.current.daysPerSecond;
 
-          if (deltaDays !== 0) {
+          if (!simRef.current.isPaused && simRef.current.daysPerSecond === 1 / 86400) {
+            simEpochMsRef.current = Date.now();
+          } else if (deltaDays !== 0) {
             simEpochMsRef.current += deltaDays * 86400 * 1000;
           }
 
@@ -554,9 +663,14 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
               }
 
               // Real sidereal axial rotation:
-              // In Babylon left-handed space, prograde West->East (CCW from North Pole) is decreasing rotation.y.
-              // For Earth at LIVE or 1 H/s, lock directly to exact GMST so global day/night matches reality!
-              if (id === "earth" && simRef.current.daysPerSecond <= 1 / 24 + 1e-6) {
+              // At LIVE, 1 H/s, or Paused/Custom Time, lock Earth directly to exact GMST so global day/night
+              // matches actual UTC to <0.01°; at high warp (>1 H/s), cap spin smoothly & illuminate from 3D Sun.
+              const isHighEarthWarp =
+                id === "earth" &&
+                !simRef.current.isPaused &&
+                simRef.current.daysPerSecond > 1 / 24 + 1e-6;
+
+              if (id === "earth" && !isHighEarthWarp) {
                 pRig.mesh.rotation.y = computeEarthRotationY(simDate);
               } else {
                 const siderealDays =
@@ -578,7 +692,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
                 );
               }
 
-              pRig.update?.(deltaDays);
+              pRig.update?.(deltaDays, simDate, isHighEarthWarp);
             }
 
             if (shouldPublishUi) {
@@ -696,7 +810,7 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
             scene.pointerX - pointerDownX,
             scene.pointerY - pointerDownY
           );
-          if (dragDist > 6) return;
+          if (dragDist > 10) return;
 
           const hit = scene.pick(
             scene.pointerX,
@@ -706,12 +820,16 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           );
 
           if (hit?.hit && hit.pickedMesh?.metadata?.cometId) {
-            onCometSelectedRef.current?.(hit.pickedMesh.metadata.cometId as string);
+            const cid = hit.pickedMesh.metadata.cometId as string;
+            selectedCometIdRef.current = cid;
+            onCometSelectedRef.current?.(cid);
           } else if (
             hit?.hit &&
             (hit.pickedMesh?.metadata?.planetId ||
               hit.pickedMesh?.metadata?.type === "sun")
           ) {
+            selectedCometIdRef.current = null;
+            cometManagerRef.current?.select(null);
             const planetId = (hit.pickedMesh.metadata.planetId ||
               "sun") as PlanetId;
             onPlanetSelectedRef.current(planetId);
@@ -728,6 +846,36 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
               !!(m.metadata?.planetId || m.metadata?.type === "sun" || m.metadata?.cometId)
           );
           canvas.style.cursor = hit?.hit ? "pointer" : "grab";
+        });
+
+        // Mount lazy WebXR VR controller (zero cost until user clicks Enter VR on a headset)
+        vrControllerRef.current = createSolarSystemVrController(scene, {
+          onTogglePause: () => vrCallbacksRef.current.onVrTogglePause?.(),
+          onTimePresetChange: (presetId) =>
+            vrCallbacksRef.current.onVrTimePresetChange?.(presetId),
+          onToggleOrbits: () => vrCallbacksRef.current.onVrToggleOrbits?.(),
+          onToggleLabels: () => vrCallbacksRef.current.onVrToggleLabels?.(),
+          onToggleComets: () => vrCallbacksRef.current.onVrToggleComets?.(),
+          onSelectBody: (id) => onPlanetSelectedRef.current(id),
+          onResetOverview: () => vrCallbacksRef.current.onVrResetOverview?.(),
+          onVrStateChange: (inVr) => vrCallbacksRef.current.onVrStateChange?.(inVr),
+          getBodyWorldPose: (id) => {
+            if (!id || id === "sun") {
+              const sunMesh = sunHandleRef.current?.mesh;
+              if (!sunMesh) return null;
+              return {
+                position: sunMesh.getAbsolutePosition().clone(),
+                radius: getScaledBodyRadius(SUN_DATA.visualRadius),
+              };
+            }
+            const rig = planetRigsRef.current?.get(id);
+            const pData = PLANET_DATA.find((p) => p.id === id);
+            if (!rig || !pData) return null;
+            return {
+              position: rig.orbitNode.getAbsolutePosition().clone(),
+              radius: getScaledBodyRadius(pData.visualRadius),
+            };
+          },
         });
 
         engine.runRenderLoop(() => {
@@ -778,6 +926,8 @@ const SolarSystemScene = forwardRef<SolarSystemSceneHandle, Props>(
           }
         }
 
+        vrControllerRef.current?.dispose();
+        vrControllerRef.current = null;
         cometManagerRef.current?.dispose();
         cometManagerRef.current = null;
         disposeLabels();

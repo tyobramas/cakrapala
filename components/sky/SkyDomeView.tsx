@@ -4,6 +4,12 @@ import { useEffect, useRef, useState, useMemo, useCallback, useSyncExternalStore
 import Link from "next/link";
 import Image from "next/image";
 import * as THREE from "three";
+import uplandsHorizon from "./uplandsHorizon.json";
+import {
+  createSkyDomeVrController,
+  type SkyDomeVrHandle,
+} from "@/lib/sky/skyDomeVr";
+import { useWebXrAvailability } from "@/lib/vr/webxr";
 import {
   TelemetryBackIcon as ArrowLeft,
   ChronoRewindIcon as Rewind,
@@ -25,7 +31,6 @@ import {
 import {
   AtmosphereRayleighIcon,
   AzimuthGridIcon,
-  CelestialChronoIcon,
   CelestialSearchIcon,
   CometOrbitIcon,
   ConstellationLinesIcon,
@@ -137,6 +142,8 @@ import {
 } from "@/lib/astronomy/gyroCalibration";
 import { fetchCelestialObjectImage } from "@/lib/astronomy/nasaImageClient";
 import SkyHudFrame from "./SkyHudFrame";
+import { SkyRasterIcon, SkyRasterMoonPhase } from "./SkyRasterIcon";
+import mobileStyles from "./SkyMobileControls.module.css";
 import {
   configureMobileStatusBar,
   setScreenKeepAwake,
@@ -166,22 +173,16 @@ const GROUND_RADIUS = 465;
 
 const DEG2RAD = Math.PI / 180;
 
-// Exact 360° treeline elevation profile (deg) extracted from official Stellarium Guereins alpha channel (5° azimuth bins)
-const GUEREINS_HORIZON_ALT: readonly number[] = [
-  1.7, 7.1, 4.0, 3.9, 6.2, 6.1, 4.6, 2.4, 2.3, 3.1, 3.1, 2.1,
-  2.3, 2.0, 1.5, 1.5, 1.5, 1.3, 1.5, 2.0, 1.8, 1.8, 2.0, 1.8,
-  2.9, 2.0, 2.9, 2.9, 2.9, 3.1, 2.1, 2.3, 3.1, 4.5, 3.2, 5.1,
-  4.0, 5.3, 3.7, 4.6, 5.3, 5.0, 4.6, 5.1, 4.6, 6.1, 5.4, 6.1,
-  5.6, 6.4, 5.1, 4.8, 7.3, 8.6, 9.0, 6.2, 6.5, 7.0, 17.3, 18.0,
-  15.6, 5.9, 5.6, 5.6, 10.1, 6.8, 5.7, 5.9, 4.0, 3.7, 11.2, 10.4,
-];
-
+// Silhouette sampled from bumantara-uplands.webp, starting at north and increasing eastward.
 function getLandscapeHorizonAlt(azDeg: number): number {
-  const norm = (((azDeg % 360) + 360) % 360) / 5;
-  const i0 = Math.floor(norm) % 72;
-  const i1 = (i0 + 1) % 72;
-  const f = norm - Math.floor(norm);
-  return GUEREINS_HORIZON_ALT[i0] * (1 - f) + GUEREINS_HORIZON_ALT[i1] * f;
+  const azimuth = ((azDeg % 360) + 360) % 360;
+  const index = azimuth * uplandsHorizon.length / 360;
+  const left = Math.floor(index);
+  return THREE.MathUtils.lerp(
+    uplandsHorizon[left],
+    uplandsHorizon[(left + 1) % uplandsHorizon.length],
+    index - left,
+  );
 }
 
 /**
@@ -205,6 +206,70 @@ function azAltToVec3(azDeg: number, altDeg: number, r: number): THREE.Vector3 {
 }
 
 const COMPASS_TAPE_TICKS = buildCompassTapeTicks();
+
+// ── Landscape Silhouette Occlusion (comet tails, meteors, pass arcs must tuck behind the land) ──
+const UPLANDS_ALT_MIN = Math.min(...(uplandsHorizon as number[]));
+const UPLANDS_ALT_MAX = Math.max(...(uplandsHorizon as number[]));
+const SKY_CLIP_AZ_STEP_DEG = 1.5;
+
+type SkyClip =
+  | { mode: "none" }
+  | { mode: "all" }
+  | { mode: "path"; path: Path2D };
+
+/**
+ * Builds a screen-space clip region that covers only the SKY above the landscape silhouette.
+ * Everything painted on the 2D overlay (which sits above the WebGL landscape) can be clipped with it
+ * so objects below the skyline are hidden exactly like real objects behind hills & trees.
+ */
+function buildLandscapeSkyClip(
+  camera: THREE.PerspectiveCamera,
+  scratch: THREE.Vector3,
+  look: THREE.Vector3,
+  w: number,
+  h: number,
+): SkyClip {
+  camera.getWorldDirection(look);
+  const lookAlt = Math.asin(THREE.MathUtils.clamp(look.y, -1, 1)) / DEG2RAD;
+  const reach = camera.fov / 2 + 8;
+  if (lookAlt - reach > UPLANDS_ALT_MAX) return { mode: "none" };
+  if (lookAlt + reach < UPLANDS_ALT_MIN) return { mode: "all" };
+
+  const runs: { x: number; y: number }[][] = [];
+  let run: { x: number; y: number }[] = [];
+  for (let az = 0; az < 360; az += SKY_CLIP_AZ_STEP_DEG) {
+    scratch.copy(azAltToVec3(az, getLandscapeHorizonAlt(az), GROUND_RADIUS)).project(camera);
+    const x = ((scratch.x + 1) / 2) * w;
+    const y = ((-scratch.y + 1) / 2) * h;
+    if (scratch.z > 1 || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 20000 || Math.abs(y) > 20000) {
+      if (run.length) runs.push(run);
+      run = [];
+    } else {
+      run.push({ x, y });
+    }
+  }
+  if (run.length) {
+    // Join the trailing run with the leading run across the 0°/360° seam
+    if (runs.length && Math.abs(((runs[0][0].x - run[run.length - 1].x))) < 4000) {
+      runs[0] = run.concat(runs[0]);
+    } else {
+      runs.push(run);
+    }
+  }
+  let best: { x: number; y: number }[] = [];
+  for (const r of runs) if (r.length > best.length) best = r;
+  if (best.length < 2) return { mode: "none" };
+
+  if (best[0].x > best[best.length - 1].x) best = best.slice().reverse();
+
+  const top = -20000;
+  const path = new Path2D();
+  path.moveTo(best[0].x, top);
+  for (const p of best) path.lineTo(p.x, p.y);
+  path.lineTo(best[best.length - 1].x, top);
+  path.closePath();
+  return { mode: "path", path };
+}
 const COMPASS_TAPE_VIEWPORT_PX = 104;
 const COMPASS_TAPE_PX_PER_DEG = 1.9;
 const COMPASS_TAPE_TOTAL_PX =
@@ -441,7 +506,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     getIsCompactMobileDeck,
     () => false,
   );
-  const [mobilePopover, setMobilePopover] = useState<"layers" | "time" | null>(null);
+  const [mobilePopover, setMobilePopover] = useState<"menu" | "layers" | "time" | null>(null);
+  const mobileRestoreButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const mobilePanelHeadingRef = useRef<HTMLHeadingElement>(null);
+  const mobileMapTapRef = useRef<(() => void) | null>(null);
 
   // Portrait ↔ Landscape (native Bumantara only). Layout follows the real viewport aspect,
   // so the UI is always consistent with what the OS actually rendered.
@@ -451,13 +520,24 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     () => false,
   );
   const canToggleOrientation = useSyncExternalStore(subscribeNoop, isCapacitorNative, () => false);
+  /** Quiet Prestige Observatory HUD (Mobile / Capacitor only — Desktop Web UI stays 100% untouched). */
+  const isPrestigeMobile = isCompactMobileDeck || IS_MOBILE_BUILD;
   /** Narrow portrait mobile layout (desktop web layout is never affected). */
   const isPortraitDeck = isCompactMobileDeck && isPortraitViewport;
-  /** Mobile dock button geometry: stacked icon-over-label tab bar in portrait, inline in landscape. */
-  const dockBtnLayout = isPortraitDeck
-    ? "h-12 min-w-[56px] flex-col justify-center gap-0.5 px-2 text-[9.5px]"
-    : "h-11 gap-2 px-4 text-xs";
   const [isRotating, setIsRotating] = useState(false);
+
+  // Native WebXR VR mode (only visible on WebXR-capable headsets such as Meta Quest Browser)
+  const { isSupported: isVrSupported } = useWebXrAvailability();
+  const [isInVr, setIsInVr] = useState(false);
+  const [vrError, setVrError] = useState<string | null>(null);
+  const skyVrRef = useRef<SkyDomeVrHandle | null>(null);
+  const vrActionRef = useRef<{
+    jumpTonight: () => void;
+    pickSkyAt: (azDeg: number, altDeg: number) => string | null;
+  }>({
+    jumpTonight: () => {},
+    pickSkyAt: () => null,
+  });
 
   const handleToggleOrientation = useCallback(() => {
     if (isRotating) return;
@@ -604,6 +684,29 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   const meteorSpriteImgRef = useRef<HTMLImageElement | null>(null);
   const [nightVision, setNightVision] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const [hasUsedImmersiveMode, setHasUsedImmersiveMode] = useState(false);
+  const [showRestoreHint, setShowRestoreHint] = useState(false);
+
+  useEffect(() => {
+    if (!showRestoreHint) return;
+    const timeout = window.setTimeout(() => setShowRestoreHint(false), 3200);
+    return () => window.clearTimeout(timeout);
+  }, [showRestoreHint]);
+
+  useEffect(() => {
+    mobileMapTapRef.current = !isCompactMobileDeck ? null : viewMode ? () => {
+      setViewMode(false);
+      setShowRestoreHint(false);
+    } : mobilePopover ? () => setMobilePopover(null) : null;
+  }, [isCompactMobileDeck, viewMode, mobilePopover]);
+
+  useEffect(() => {
+    if (viewMode && isCompactMobileDeck) mobileRestoreButtonRef.current?.focus({ preventScroll: true });
+  }, [viewMode, isCompactMobileDeck]);
+
+  useEffect(() => {
+    if (mobilePopover) mobilePanelHeadingRef.current?.focus({ preventScroll: true });
+  }, [mobilePopover]);
   const [gyroDragNotice, setGyroDragNotice] = useState(false);
   const gyroDragNoticeTimerRef = useRef<number | null>(null);
   const showGyroDragNoticeRef = useRef<() => void>(() => {});
@@ -629,10 +732,14 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [showGyroDragNotice]);
 
   // Direct 60fps DOM refs for the right-edge Dual-Axis Aerospace Attitude HUD (Azimuth + Elevation)
+  // and left-edge Luminous Swiss-Dial Cardinal Compass (N · E · S · W · Z)
   const compassStripRef = useRef<HTMLDivElement | null>(null);
   const compassAzTextRef = useRef<HTMLSpanElement | null>(null);
   const compassAltTextRef = useRef<HTMLSpanElement | null>(null);
   const elevationMarkerRef = useRef<HTMLDivElement | null>(null);
+  const cardinalBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const cardinalDotRefs = useRef<Record<string, HTMLSpanElement | null>>({});
+  const lastActiveCardinalRef = useRef<string>("__init__");
   const lastCompassHudRef = useRef<{ az: number; alt: number }>({ az: -999, alt: -999 });
 
   const togglesRef = useRef({
@@ -1929,12 +2036,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     const onNativeBack = (e: Event) => {
       if (viewMode) {
         e.preventDefault();
+        setShowRestoreHint(false);
         setViewMode(false);
-        return;
-      }
-      if (mobilePopover) {
-        e.preventDefault();
-        setMobilePopover(null);
         return;
       }
       if (isSearchOpen) {
@@ -1957,6 +2060,16 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         setIsObservingModalOpen(false);
         return;
       }
+      if (isGyroCalibrationOpen) {
+        e.preventDefault();
+        setIsGyroCalibrationOpen(false);
+        return;
+      }
+      if (mobilePopover) {
+        e.preventDefault();
+        setMobilePopover(mobilePopover === "menu" ? null : "menu");
+        return;
+      }
       if (selectedTarget) {
         e.preventDefault();
         setSelectedTarget(null);
@@ -1970,6 +2083,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     isLocationModalOpen,
     isTimeModalOpen,
     isObservingModalOpen,
+    isGyroCalibrationOpen,
     selectedTarget,
     viewMode,
   ]);
@@ -1990,11 +2104,15 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setMobilePopover(null);
         setIsSearchOpen((p) => !p);
       } else if (e.key === "/") {
         e.preventDefault();
+        setMobilePopover(null);
         setIsSearchOpen(true);
       } else if (e.key === "Escape") {
+        setMobilePopover(null);
+        setShowRestoreHint(false);
         setViewMode(false);
         setIsSearchOpen(false);
         setIsLocationModalOpen(false);
@@ -2011,7 +2129,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         setShowAzimuthGrid((p) => !p);
       } else if (e.key.toLowerCase() === "e") {
         setShowEquatorialGrid((p) => !p);
-      } else if (e.key === " ") {
+      } else if (e.key === " " && tag !== "BUTTON" && tag !== "A") {
         e.preventDefault();
         setWarpSpeed((p) => (p === 0 ? 6 : 0));
       }
@@ -2201,9 +2319,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(SKY_SPHERE_RADIUS, 64, 48), skyDomeMat);
     scene.add(skyMesh);
 
-    // 2. Seamless 360° Stellarium Guereins Landscape (Crisp Native Horizon Band + Full Nadir Ground Cap)
+    // 2. Bumantara volcanic uplands: cylindrical skyline and a planar foreground at the nadir.
     const landscapeGroup = new THREE.Group();
-    const horizonTex = texLoader.load("/textures/guereins_horizon.webp");
+    const horizonTex = texLoader.load("/textures/bumantara-uplands.webp");
     horizonTex.colorSpace = THREE.SRGBColorSpace;
     horizonTex.wrapS = THREE.RepeatWrapping;
     horizonTex.wrapT = THREE.ClampToEdgeWrapping;
@@ -2212,10 +2330,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     horizonTex.minFilter = THREE.LinearFilter;
     horizonTex.magFilter = THREE.LinearFilter;
 
-    const groundCapTex = texLoader.load("/textures/guereins_ground.webp");
+    const groundCapTex = texLoader.load("/textures/bumantara-volcanic-soil.webp");
     groundCapTex.colorSpace = THREE.SRGBColorSpace;
-    groundCapTex.wrapS = THREE.ClampToEdgeWrapping;
-    groundCapTex.wrapT = THREE.ClampToEdgeWrapping;
     groundCapTex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
 
     const landscapeMat = new THREE.ShaderMaterial({
@@ -2226,6 +2342,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       uniforms: {
         uHorizonMap: { value: horizonTex },
         uGroundMap: { value: groundCapTex },
+        uMoonlight: { value: 0.0 },
         uSunAlt: { value: 30.0 },
         uEclipseTotality: { value: 0.0 },
         uShowAtmosphere: { value: 1.0 },
@@ -2241,6 +2358,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       fragmentShader: `
         uniform sampler2D uHorizonMap;
         uniform sampler2D uGroundMap;
+        uniform float uMoonlight;
         uniform float uSunAlt;
         uniform float uEclipseTotality;
         uniform float uShowAtmosphere;
@@ -2253,54 +2371,50 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         void main() {
           vec3 d = normalize(vWorldDir);
           float altDeg = degrees(asin(clamp(d.y, -1.0, 1.0)));
-          if (altDeg > 18.6) discard;
+          if (altDeg > 23.5) discard;
 
-          // Exact Stellarium Guereins azimuth mapping:
-          // North (Az=0°, +Z) -> u = 0.738, Barn at NNE, Tall Oak & Village at WNW/W
-          float azRad = atan(-d.x, d.z);
-          float u = fract(azRad / TWO_PI + 0.738);
-
-          // 40° high-resolution horizon band: -21.4° (v=0) to +18.6° (v=1)
-          float v = (altDeg + 21.4) / 40.0;
-          vec4 stripSample = texture2D(uHorizonMap, vec2(u, clamp(v, 0.004, 0.996)));
-
-          vec3 baseRgb = stripSample.rgb;
-          float alpha = stripSample.a;
-
-          // Seamless polar ground floor from -18.2° down to -90° nadir (zero cutoff!)
-          if (altDeg < -18.2) {
-            float r = clamp((90.0 + altDeg) / (90.0 - 21.4), 0.0, 1.0);
-            float gAz = azRad + 0.78539816; // +45° ground_angle_rotatez
-            vec2 gUv = vec2(0.5 + 0.48 * r * sin(gAz), 0.5 + 0.48 * r * cos(gAz));
-            vec3 groundRgb = texture2D(uGroundMap, clamp(gUv, 0.01, 0.99)).rgb;
-            float groundBlend = 1.0 - smoothstep(-21.4, -18.2, altDeg);
-            baseRgb = mix(baseRgb, groundRgb, groundBlend);
-            alpha = max(alpha, groundBlend);
-            if (altDeg <= -21.35) alpha = 1.0;
+          // The panorama spans -33.5° to +23.5°. North meets itself at the wrapped U edge.
+          vec3 baseRgb;
+          float alpha = 1.0;
+          if (altDeg > -33.5) {
+            float u = atan(-d.x, d.z) / TWO_PI;
+            vec4 band = texture2D(uHorizonMap, vec2(u, (altDeg + 33.5) / 57.0));
+            baseRgb = band.rgb;
+            alpha = band.a;
+            if (alpha < 0.01) discard;
           }
 
-          if (alpha < 0.02) discard;
+          // Project onto a horizontal plane so the soil keeps its scale through the pole.
+          if (altDeg < -21.0) {
+            vec2 groundUv = d.xz / -d.y;
+            vec3 soil = texture2D(uGroundMap, vec2(0.5) + groundUv * 0.18).rgb;
+            if (altDeg <= -33.5) {
+              baseRgb = soil;
+            } else {
+              baseRgb = mix(soil, baseRgb, smoothstep(-33.5, -21.0, altDeg));
+            }
+          }
 
-          // Realistic solar illumination tied to true Sun altitude (independent of Atmosphere toggle,
-          // so daytime remains bright & natural even when Hide Atmosphere is active, matching Stellarium).
-          float dayFactor = smoothstep(-5.0, 7.0, uSunAlt);
-          float twilightFactor = smoothstep(-14.0, -3.0, uSunAlt) * (1.0 - smoothstep(2.0, 12.0, uSunAlt));
+          // Recolour the ochre grasses while retaining neutral stone and distant blue ridges.
+          float warmth = (baseRgb.r - baseRgb.b) / max(baseRgb.r, 0.015);
+          float grass = smoothstep(0.10, 0.43, warmth)
+                     * smoothstep(0.40, 0.73, baseRgb.g / max(baseRgb.r, 0.015));
+          float luminance = dot(baseRgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 meadow = luminance * vec3(0.60, 1.27, 0.37);
+          baseRgb = mix(baseRgb, meadow, grass * 0.94);
+
+          float daylight = smoothstep(-7.0, 8.0, uSunAlt);
+          float dusk = smoothstep(-14.0, -3.0, uSunAlt) * (1.0 - smoothstep(1.0, 10.0, uSunAlt));
           float eclipseDim = 1.0 - uEclipseTotality * 0.78;
-
-          float exposure = mix(0.24, 1.08, dayFactor) * eclipseDim;
-          vec3 nightTint = vec3(0.56, 0.70, 0.96);
-          vec3 goldenTint = vec3(1.12, 0.88, 0.72);
-          vec3 dayTint = vec3(1.02, 1.02, 0.99);
-
-          vec3 lightTint = mix(nightTint, dayTint, dayFactor);
-          lightTint = mix(lightTint, goldenTint, twilightFactor * 0.42);
-
-          vec3 col = baseRgb * lightTint * exposure;
-
-          // Subtle aerial perspective haze along distant skyline ONLY when Atmosphere is ON
-          float ridgeBand = smoothstep(-2.0, 8.0, altDeg) * (1.0 - smoothstep(10.0, 18.0, altDeg));
-          float hazeAmt = uShowAtmosphere * ridgeBand * mix(0.04, 0.14, dayFactor) * eclipseDim;
-          col = mix(col, uHorizonCol, hazeAmt);
+          float nightExposure = mix(0.42, 0.55, uMoonlight);
+          float exposure = mix(nightExposure, 1.10, daylight) * eclipseDim;
+          vec3 tint = mix(vec3(0.85, 0.94, 1.06), vec3(1.02, 1.0, 0.97), daylight);
+          tint = mix(tint, vec3(1.06, 0.90, 0.78), dusk * 0.40);
+          vec3 col = baseRgb * tint * exposure;
+          // Diffuse night-sky light keeps the near terrain readable on dark displays.
+          col += vec3(0.009, 0.013, 0.017) * (1.0 - daylight);
+          float haze = smoothstep(-3.0, 6.0, altDeg) * uShowAtmosphere * eclipseDim;
+          col = mix(col, uHorizonCol, haze * mix(0.01, 0.085, daylight));
 
           gl_FragColor = vec4(col, alpha);
           #include <tonemapping_fragment>
@@ -2316,6 +2430,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     landscapeGroup.add(landscapeMesh);
 
     // Hairline Horizon Ring at exact Alt = 0° (visible when Ground is OFF or Azimuth grid is ON)
+    const isMobileSkyPrestige = IS_MOBILE_BUILD || isCapacitorNative();
     const horizPts: number[] = [];
     for (let i = 0; i <= 180; i++) {
       const a = (i / 180) * Math.PI * 2;
@@ -2323,7 +2438,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     }
     const horizGeom = new THREE.BufferGeometry();
     horizGeom.setAttribute("position", new THREE.Float32BufferAttribute(horizPts, 3));
-    const horizRingMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28 });
+    const horizRingMat = new THREE.LineBasicMaterial({
+      color: isMobileSkyPrestige ? 0xe8c682 : 0x38bdf8,
+      transparent: true,
+      opacity: isMobileSkyPrestige ? 0.34 : 0.28,
+    });
     const horizRing = new THREE.LineLoop(horizGeom, horizRingMat);
     scene.add(horizRing);
     scene.add(landscapeGroup);
@@ -2358,7 +2477,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       azimuthGridGroup.add(
         new THREE.LineSegments(
           gGeom,
-          new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.20 }),
+          new THREE.LineBasicMaterial({
+            color: isMobileSkyPrestige ? 0xcbdcf5 : 0x38bdf8,
+            transparent: true,
+            opacity: isMobileSkyPrestige ? 0.14 : 0.20,
+          }),
         ),
       );
 
@@ -2367,7 +2490,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       azimuthGridGroup.add(
         new THREE.LineSegments(
           mGeom,
-          new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.55 }),
+          new THREE.LineBasicMaterial({
+            color: isMobileSkyPrestige ? 0xe8c682 : 0x22d3ee,
+            transparent: true,
+            opacity: isMobileSkyPrestige ? 0.45 : 0.55,
+          }),
         ),
       );
     }
@@ -2380,21 +2507,33 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     equatorialGridGroup.add(
       new THREE.LineSegments(
         eqGridGeom,
-        new THREE.LineBasicMaterial({ color: 0x818cf8, transparent: true, opacity: 0.24 }),
+        new THREE.LineBasicMaterial({
+          color: isMobileSkyPrestige ? 0xb7c9e8 : 0x818cf8,
+          transparent: true,
+          opacity: isMobileSkyPrestige ? 0.16 : 0.24,
+        }),
       ),
     );
     const eqEquatorGeom = new THREE.BufferGeometry();
     equatorialGridGroup.add(
       new THREE.LineLoop(
         eqEquatorGeom,
-        new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.72 }),
+        new THREE.LineBasicMaterial({
+          color: isMobileSkyPrestige ? 0xdbeafe : 0x60a5fa,
+          transparent: true,
+          opacity: isMobileSkyPrestige ? 0.48 : 0.72,
+        }),
       ),
     );
     const eclipticGeom = new THREE.BufferGeometry();
     equatorialGridGroup.add(
       new THREE.LineLoop(
         eclipticGeom,
-        new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.62 }),
+        new THREE.LineBasicMaterial({
+          color: isMobileSkyPrestige ? 0xe8c682 : 0xfbbf24,
+          transparent: true,
+          opacity: isMobileSkyPrestige ? 0.52 : 0.62,
+        }),
       ),
     );
     scene.add(equatorialGridGroup);
@@ -2440,7 +2579,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           float dayMagMask = (uBright < 0.7) ? smoothstep(4.2, 1.6, vMag) : 1.0;
           float effectiveBright = mix(uBright * 0.45, max(uBright, 0.88), dayMagMask);
           float alpha = clamp((core * 0.90 + pinpoint * 0.62 + halo) * effectiveBright, 0.0, 1.0);
-          vec3 col = mix(vColor, vec3(1.0), smoothstep(0.36, 0.0, d) * 0.92);
+          vec3 col = mix(vColor, vec3(1.0), smoothstep(0.36, 0.0, d) * ${IS_MOBILE_BUILD ? "0.66" : "0.92"});
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -2452,9 +2591,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     // 5. Persistent Constellation Lines (Normal + Highlighted)
     const normalLineGeom = new THREE.BufferGeometry();
     const normalLineMat = new THREE.LineBasicMaterial({
-      color: 0x7dd3fc,
+      color: isMobileSkyPrestige ? 0xd6e6ff : 0x7dd3fc,
       transparent: true,
-      opacity: 0.36,
+      opacity: isMobileSkyPrestige ? 0.30 : 0.36,
     });
     const normalLines = new THREE.LineSegments(normalLineGeom, normalLineMat);
     normalLines.frustumCulled = false;
@@ -2462,7 +2601,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
     const hlLineGeom = new THREE.BufferGeometry();
     const hlLineMat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8,
+      color: isMobileSkyPrestige ? 0xe8c682 : 0x38bdf8,
       transparent: true,
       opacity: 0.95,
     });
@@ -2713,18 +2852,24 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         hCol.set("#223257").lerp(new THREE.Color("#734254"), k);
       } else if (alt <= 0) {
         const k = (alt + 6) / 6;
-        zCol.set("#0e2554").lerp(new THREE.Color("#1a4c9c"), k);
-        mCol.set("#244c8a").lerp(new THREE.Color("#3c82d4"), k);
-        hCol.set("#734254").lerp(new THREE.Color("#e08b5a"), k);
+        zCol.set("#0e2554").lerp(new THREE.Color(isMobileSkyPrestige ? "#10326b" : "#1a4c9c"), k);
+        mCol.set("#244c8a").lerp(new THREE.Color(isMobileSkyPrestige ? "#275ea3" : "#3c82d4"), k);
+        hCol.set("#734254").lerp(new THREE.Color(isMobileSkyPrestige ? "#c9855a" : "#e08b5a"), k);
       } else if (alt <= 12) {
         const k = alt / 12;
-        zCol.set("#1a4c9c").lerp(new THREE.Color("#1b60c2"), k);
-        mCol.set("#3c82d4").lerp(new THREE.Color("#4ca0ee"), k);
-        hCol.set("#e08b5a").lerp(new THREE.Color("#b8ddff"), k);
+        zCol
+          .set(isMobileSkyPrestige ? "#10326b" : "#1a4c9c")
+          .lerp(new THREE.Color(isMobileSkyPrestige ? "#0e356d" : "#1b60c2"), k);
+        mCol
+          .set(isMobileSkyPrestige ? "#275ea3" : "#3c82d4")
+          .lerp(new THREE.Color(isMobileSkyPrestige ? "#2663a8" : "#4ca0ee"), k);
+        hCol
+          .set(isMobileSkyPrestige ? "#c9855a" : "#e08b5a")
+          .lerp(new THREE.Color(isMobileSkyPrestige ? "#8ebde0" : "#b8ddff"), k);
       } else {
-        zCol.set("#1b60c2");
-        mCol.set("#4ca0ee");
-        hCol.set("#b8ddff");
+        zCol.set(isMobileSkyPrestige ? "#0e356d" : "#1b60c2");
+        mCol.set(isMobileSkyPrestige ? "#2663a8" : "#4ca0ee");
+        hCol.set(isMobileSkyPrestige ? "#8ebde0" : "#b8ddff");
       }
 
       // Real-time Total Solar Eclipse detection from exact topocentric Sun–Moon separation
@@ -2754,6 +2899,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       // Landscape lighting (bright sunlit daytime even with Atmosphere OFF) & Dual Coordinate Grids visibility
       landscapeGroup.visible = t.showGround;
       landscapeMat.uniforms.uSunAlt.value = sol.altitudeDeg;
+      landscapeMat.uniforms.uMoonlight.value =
+        Math.max(0, Math.sin(moon.altitudeDeg * DEG2RAD)) * (moon.illuminationFraction ?? 0);
       landscapeMat.uniforms.uEclipseTotality.value = eclipseTotality;
       landscapeMat.uniforms.uShowAtmosphere.value = t.showAtmosphere ? 1.0 : 0.0;
       landscapeMat.uniforms.uHorizonCol.value.copy(hCol);
@@ -2884,8 +3031,22 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
         normalLineGeom.setAttribute("position", new THREE.Float32BufferAttribute(normArr, 3));
         hlLineGeom.setAttribute("position", new THREE.Float32BufferAttribute(hlArr, 3));
-        normalLineMat.color.set(isBrightDay ? 0xe0f2fe : 0x7dd3fc);
-        normalLineMat.opacity = isBrightDay ? 0.44 : 0.38;
+        normalLineMat.color.set(
+          isMobileSkyPrestige
+            ? isBrightDay
+              ? 0xe2eeff
+              : 0xcbe0ff
+            : isBrightDay
+              ? 0xe0f2fe
+              : 0x7dd3fc,
+        );
+        normalLineMat.opacity = isMobileSkyPrestige
+          ? isBrightDay
+            ? 0.34
+            : 0.30
+          : isBrightDay
+            ? 0.44
+            : 0.38;
         normalLines.visible = true;
         hlLines.visible = hlArr.length > 0;
       } else {
@@ -2954,14 +3115,29 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           satPos[i * 3] = v.x;
           satPos[i * 3 + 1] = v.y;
           satPos[i * 3 + 2] = v.z;
-          // Crisp emerald-green spacecraft tint matching user's preferred icon, keeping telescope/station distinction
-          const iconColor = s.category === "telescope" ? "#38bdf8" : "#4ade80";
+          // Mobile Prestige: refined Satin Champagne-Gold & Starlight-Sapphire glints (zero neon green!)
+          const iconColor = isMobileSkyPrestige
+            ? s.category === "telescope"
+              ? "#b8dcff"
+              : s.category === "station"
+                ? "#f5deb3"
+                : "#d9c293"
+            : s.category === "telescope"
+              ? "#38bdf8"
+              : "#4ade80";
           cTmp.set(iconColor);
           satCol[i * 3] = cTmp.r;
           satCol[i * 3 + 1] = cTmp.g;
           satCol[i * 3 + 2] = cTmp.b;
-          satSizes[i] =
-            s.category === "station"
+          satSizes[i] = isMobileSkyPrestige
+            ? s.category === "station"
+              ? 22
+              : s.category === "telescope"
+                ? 20
+                : sel?.id === s.id
+                  ? 22
+                  : 14
+            : s.category === "station"
               ? 28
               : s.category === "telescope"
                 ? 24
@@ -3083,6 +3259,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       const h = rect.height;
 
       const project = (az: number, alt: number, r: number) => {
+        if (t.showGround && alt < getLandscapeHorizonAlt(az)) return null;
         const v = azAltToVec3(az, alt, r);
         v.project(camera);
         if (v.z > 1) return null;
@@ -3288,7 +3465,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       activePointers.delete(e.pointerId);
 
       if (wasPrimaryDrag && !hadMultiTouchInGesture && movedDist < 7 && e.type === "pointerup") {
-        pickTargetAt(e.clientX, e.clientY);
+        const handleMobileTap = mobileMapTapRef.current;
+        if (handleMobileTap) {
+          handleMobileTap();
+        } else {
+          pickTargetAt(e.clientX, e.clientY);
+        }
       }
 
       if (activePointers.size < 2) {
@@ -3339,17 +3521,50 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onOrientationChange);
 
-    // ── Main 60 FPS Render Loop ──────────────────────────────────────────────
-    let rafId = 0;
+    // ── Main 60 FPS / 72-90 Hz WebXR Render Loop ─────────────────────────────
+    const vrController = createSkyDomeVrController(renderer, scene, {
+      onToggle: (key) => {
+        if (key === "lines") setShowConstellations((p) => !p);
+        else if (key === "names") setShowNames((p) => !p);
+        else if (key === "art") setShowArt((p) => !p);
+        else if (key === "milkyway") setShowMilkyWay((p) => !p);
+        else if (key === "atmosphere") setShowAtmosphere((p) => !p);
+        else if (key === "ground") setShowGround((p) => !p);
+        else if (key === "bodies") setShowBodies((p) => !p);
+        else if (key === "comets") setShowComets((p) => !p);
+        else if (key === "satellites") setShowSatellites((p) => !p);
+      },
+      onStepHours: (deltaHours) => setTimeOffsetMinutes((p) => p + Math.round(deltaHours * 60)),
+      onCycleWarp: () =>
+        setWarpSpeed((p) => (p === 0 ? 1 : p === 1 ? 6 : p === 6 ? 36 : 0)),
+      onJumpTonight: () => vrActionRef.current.jumpTonight(),
+      onJumpLive: () => {
+        setTimeOffsetMinutes(0);
+        setWarpSpeed(0);
+      },
+      onPickRayDirection: (azDeg, altDeg) => vrActionRef.current.pickSkyAt(azDeg, altDeg),
+      onVrStateChange: (presenting) => setIsInVr(presenting),
+    });
+    skyVrRef.current = vrController;
+
     let lastHudUpdate = 0;
 
     const animate = () => {
-      rafId = requestAnimationFrame(animate);
-
       // Sync heavy astronomical geometry ONLY when data/toggles changed
       if (lastSyncedVersion !== skyDataVersionRef.current) {
         syncSkyGeometry();
         lastSyncedVersion = skyDataVersionRef.current;
+      }
+
+      // Stereoscopic WebXR path: headset drives camera pose directly; skip 2D HTML canvas for 90fps stereo
+      if (renderer.xr.isPresenting) {
+        const gaze = vrController.updateFrame();
+        if (gaze) {
+          camAzRef.current = gaze.azDeg;
+          camAltRef.current = gaze.altDeg;
+        }
+        renderer.render(scene, camera);
+        return;
       }
 
       // Smooth Fly-To Animation OR Inertial Damping
@@ -3413,6 +3628,55 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         }
         if (compassAltTextRef.current) {
           compassAltTextRef.current.textContent = formatElevationShort(curAlt);
+        }
+
+        // Luminous Swiss-Dial active cardinal lock (N/E/S/W within ±28°, Z when alt >= 72°)
+        const normAz = ((curAz % 360) + 360) % 360;
+        let activeCardinal = "";
+        if (curAlt >= 72) {
+          activeCardinal = "Z";
+        } else if (Math.min(normAz, 360 - normAz) <= 28) {
+          activeCardinal = "N";
+        } else if (Math.abs(normAz - 90) <= 28) {
+          activeCardinal = "E";
+        } else if (Math.abs(normAz - 180) <= 28) {
+          activeCardinal = "S";
+        } else if (Math.abs(normAz - 270) <= 28) {
+          activeCardinal = "W";
+        }
+
+        if (activeCardinal !== lastActiveCardinalRef.current) {
+          lastActiveCardinalRef.current = activeCardinal;
+          for (const key of ["N", "E", "S", "W", "Z"]) {
+            const btnEl = cardinalBtnRefs.current[key];
+            const dotEl = cardinalDotRefs.current[key];
+            const isAct = key === activeCardinal;
+            if (btnEl) {
+              if (isAct) {
+                btnEl.style.color = key === "N" ? "#fb7185" : "#f6e4bc";
+                btnEl.style.textShadow =
+                  key === "N"
+                    ? "0 0 12px rgba(251,113,133,0.92), 0 0 4px rgba(255,228,230,0.85), 0 1px 4px rgba(0,0,0,0.95)"
+                    : "0 0 12px rgba(232,198,130,0.92), 0 0 4px rgba(255,248,230,0.85), 0 1px 4px rgba(0,0,0,0.95)";
+                btnEl.style.transform = "scale(1.18)";
+                btnEl.style.opacity = "1";
+              } else {
+                btnEl.style.color =
+                  key === "N"
+                    ? "rgba(251,113,133,0.62)"
+                    : key === "Z"
+                      ? "rgba(232,198,130,0.58)"
+                      : "rgba(226,236,250,0.52)";
+                btnEl.style.textShadow = "0 1px 6px rgba(0,0,0,0.95)";
+                btnEl.style.transform = "scale(1)";
+                btnEl.style.opacity = "0.75";
+              }
+            }
+            if (dotEl) {
+              dotEl.style.opacity = isAct ? "1" : "0";
+              dotEl.style.transform = isAct ? "scale(1)" : "scale(0.35)";
+            }
+          }
         }
       }
 
@@ -3478,7 +3742,17 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       } = astroRef.current;
       const sel = selectedTargetRef.current;
 
-      // 1. Cardinal & Intercardinal Compass Markers along Horizon
+      // Lazily-built, once-per-frame sky region above the landscape silhouette (hides objects behind land)
+      let skyClipCache: SkyClip | null = null;
+      const clipScratch = new THREE.Vector3();
+      const clipLook = new THREE.Vector3();
+      const getSkyClip = (): SkyClip | null => {
+        if (!t.showGround) return null;
+        if (!skyClipCache) {
+          skyClipCache = buildLandscapeSkyClip(camera, clipScratch, clipLook, w, h);
+        }
+        return skyClipCache;
+      };
       const cardinals = [
         { az: 0, label: "N", primary: true },
         { az: 45, label: "NE", primary: false },
@@ -3563,17 +3837,25 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
       // 2. Constellation Labels
       if (t.showConstellations && t.showNames) {
-        ctx.font = "500 10.5px system-ui, -apple-system, sans-serif";
-        ctx.shadowColor = "rgba(2, 6, 23, 0.92)";
-        ctx.shadowBlur = 4;
+        ctx.font = isMobileSkyPrestige
+          ? "500 10px system-ui, -apple-system, sans-serif"
+          : "500 10.5px system-ui, -apple-system, sans-serif";
+        ctx.shadowColor = "rgba(2, 6, 23, 0.94)";
+        ctx.shadowBlur = isMobileSkyPrestige ? 6 : 4;
         for (const con of cstl) {
-          if (t.showGround && con.centerAltDeg < -2) continue;
+          if (t.showGround && con.centerAltDeg < getLandscapeHorizonAlt(con.centerAzDeg)) continue;
           const p = proj(con.centerAzDeg, con.centerAltDeg, CONSTELLATION_LAYER_RADIUS);
           if (!p) continue;
           const isSel =
             sel?.type === "constellation" &&
             sel.id.toLowerCase() === con.abbreviation.toLowerCase();
-          ctx.fillStyle = isSel ? "rgba(56, 189, 248, 0.98)" : "rgba(148, 197, 240, 0.68)";
+          ctx.fillStyle = isMobileSkyPrestige
+            ? isSel
+              ? "rgba(246, 228, 188, 0.98)"
+              : "rgba(226, 238, 255, 0.72)"
+            : isSel
+              ? "rgba(56, 189, 248, 0.98)"
+              : "rgba(148, 197, 240, 0.68)";
           ctx.fillText(con.name.toUpperCase(), p.x, p.y);
         }
       }
@@ -3585,24 +3867,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ctx.textAlign = "left";
         for (const st of stars) {
           if (st.mag > magCutoff || !st.constellation) continue;
-          if (t.showGround && st.altitudeDeg < getLandscapeHorizonAlt(st.azimuthDeg) - 0.5) continue;
+          if (t.showGround && st.altitudeDeg < getLandscapeHorizonAlt(st.azimuthDeg)) continue;
           const p = proj(st.azimuthDeg, st.altitudeDeg, STAR_LAYER_RADIUS);
           if (!p) continue;
-          ctx.fillStyle = "rgba(226, 232, 240, 0.86)";
+          ctx.fillStyle = isMobileSkyPrestige ? "rgba(241, 246, 255, 0.88)" : "rgba(226, 232, 240, 0.86)";
           ctx.fillText(st.name.split(" (")[0], p.x + 7, p.y - 2);
         }
       }
 
-      // 4. Deep Sky Symbols & Labels (Circular / Elliptical Astronomical Markers — Zero Squares)
+      // 4. Deep Sky Symbols & Labels (Circular / Elliptical Astronomical Markers — Antique Gold on Mobile Prestige)
       if (t.showNebulae && t.showNames) {
         ctx.font = "500 9.5px ui-monospace, monospace";
         ctx.textAlign = "left";
         for (const neb of nebs) {
-          if (t.showGround && neb.altitudeDeg < getLandscapeHorizonAlt(neb.azimuthDeg) - 0.5) continue;
+          if (t.showGround && neb.altitudeDeg < getLandscapeHorizonAlt(neb.azimuthDeg)) continue;
           const p = proj(neb.azimuthDeg, neb.altitudeDeg, NEBULA_LAYER_RADIUS);
           if (!p) continue;
-          ctx.strokeStyle = neb.colorHex;
-          ctx.lineWidth = 1.1;
+          ctx.strokeStyle = isMobileSkyPrestige
+            ? neb.type === "galaxy"
+              ? "rgba(217, 179, 112, 0.86)"
+              : "rgba(156, 196, 232, 0.82)"
+            : neb.colorHex;
+          ctx.lineWidth = isMobileSkyPrestige ? 1.0 : 1.1;
           ctx.beginPath();
           if (neb.type === "galaxy") {
             ctx.ellipse(p.x, p.y, 7, 3.5, -0.45, 0, Math.PI * 2);
@@ -3612,22 +3898,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           }
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.fillStyle = "rgba(244, 180, 230, 0.82)";
+          ctx.fillStyle = isMobileSkyPrestige
+            ? neb.type === "galaxy"
+              ? "rgba(236, 212, 162, 0.86)"
+              : "rgba(196, 222, 248, 0.84)"
+            : "rgba(244, 180, 230, 0.82)";
           ctx.fillText(neb.name, p.x + 9, p.y + 1);
         }
       }
 
       // 5. Solar System Body Labels (occluded cleanly behind landscape treeline so no orphaned text sits on trees)
       if (t.showBodies && t.showNames) {
-        ctx.font = "600 10.5px ui-monospace, monospace";
+        ctx.font = isMobileSkyPrestige
+          ? "600 10.5px system-ui, -apple-system, sans-serif"
+          : "600 10.5px ui-monospace, monospace";
         ctx.textAlign = "left";
 
         const drawBodyLabel = (name: string, az: number, alt: number, col: string) => {
-          if (t.showGround && alt < getLandscapeHorizonAlt(az) - 0.6) return;
+          if (t.showGround && alt < getLandscapeHorizonAlt(az)) return;
           const p = proj(az, alt, BODY_LAYER_RADIUS);
           if (!p) return;
-          ctx.fillStyle = col;
-          ctx.fillText(name, p.x + 12, p.y);
+          ctx.fillStyle = isMobileSkyPrestige ? "#f7e4bc" : col;
+          ctx.fillText(isMobileSkyPrestige ? name.toUpperCase() : name, p.x + 12, p.y);
         };
 
         drawBodyLabel("Sun", sol.azimuthDeg, sol.altitudeDeg, "#fef08a");
@@ -3643,9 +3935,14 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ctx.textAlign = "left";
         for (const sat of sats.satellites) {
           if (sat.category !== "station" && sat.category !== "telescope" && sel?.id !== sat.id) continue;
+          if (t.showGround && sat.altitudeDeg < getLandscapeHorizonAlt(sat.azimuthDeg)) continue;
           const p = proj(sat.azimuthDeg, sat.altitudeDeg, SATELLITE_LAYER_RADIUS);
           if (!p) continue;
-          ctx.fillStyle = sat.colorHex;
+          ctx.fillStyle = isMobileSkyPrestige
+            ? sat.category === "telescope"
+              ? "#cfe4ff"
+              : "#edd8ac"
+            : sat.colorHex;
           ctx.fillText(sat.name, p.x + 8, p.y);
         }
       }
@@ -3659,7 +3956,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ctx.textBaseline = "middle";
 
         for (const comet of comets) {
-          if (t.showGround && comet.altitudeDeg < -1.5 && sel?.id !== comet.id) continue;
+          // Head below the skyline: the head & label stay hidden, but a tail pointing up over the
+          // ridge must still show — the sprite is clipped by the landscape silhouette below.
+          const skyClip = getSkyClip();
+          if (skyClip?.mode === "all") continue;
+          const headHidden =
+            t.showGround && comet.altitudeDeg < getLandscapeHorizonAlt(comet.azimuthDeg);
           tmpHead.set(
             comet.x * BODY_LAYER_RADIUS,
             comet.y * BODY_LAYER_RADIUS,
@@ -3696,6 +3998,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
           if (spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0) {
             ctx.save();
+            if (skyClip?.mode === "path") ctx.clip(skyClip.path);
             ctx.translate(hx, hy);
             ctx.rotate(tailAngle);
             ctx.globalCompositeOperation = "lighter";
@@ -3709,7 +4012,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
               drawH,
             );
             ctx.restore();
-          } else {
+          } else if (!headHidden) {
             // Instant fallback while PNG decodes on frame 0
             const rGlow = 5 + brightness * 4;
             const g = ctx.createRadialGradient(hx, hy, 0.5, hx, hy, rGlow * 2);
@@ -3722,7 +4025,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             ctx.fill();
           }
 
-          if (t.showNames) {
+          if (t.showNames && !headHidden) {
             ctx.font = isSelectedComet
               ? "600 10.5px ui-monospace, monospace"
               : "500 9.5px ui-monospace, monospace";
@@ -3744,7 +4047,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ctx.textBaseline = "middle";
 
         for (const m of meteors) {
-          if (t.showGround && m.altDeg < -1.5 && sel?.id !== m.id) continue;
+          if (t.showGround && m.altDeg < getLandscapeHorizonAlt(m.azDeg)) continue;
           tmpPt.set(m.x, m.y, m.z);
           tmpPt.project(camera);
           if (tmpPt.z > 1) continue;
@@ -3758,6 +4061,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
           // Crisp subtle radiant crosshair ring around exact J2000 drifted radiant point
           ctx.save();
+          const meteorClip = getSkyClip();
+          if (meteorClip?.mode === "all") {
+            ctx.restore();
+            continue;
+          }
+          if (meteorClip?.mode === "path") ctx.clip(meteorClip.path);
           ctx.strokeStyle = isPeak
             ? "rgba(253, 224, 71, 0.58)"
             : "rgba(186, 230, 253, 0.42)";
@@ -3805,6 +4114,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
         // Same-day line-of-sight observed NASA JPL CNEOS atmospheric bolide bursts
         for (const fb of fireballs) {
+          if (t.showGround && fb.altDeg < getLandscapeHorizonAlt(fb.azDeg)) continue;
           tmpPt.set(fb.x, fb.y, fb.z);
           tmpPt.project(camera);
           if (tmpPt.z > 1) continue;
@@ -3814,6 +4124,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
           const isSelectedFb = sel?.id === fb.id;
           ctx.save();
+          const fireballClip = getSkyClip();
+          if (fireballClip?.mode === "all") {
+            ctx.restore();
+            continue;
+          }
+          if (fireballClip?.mode === "path") ctx.clip(fireballClip.path);
           ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
           ctx.lineWidth = isSelectedFb ? 1.8 : 1.25;
           ctx.beginPath();
@@ -3840,16 +4156,20 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       if (sel) {
         const p = proj(sel.azimuthDeg, sel.altitudeDeg, BODY_LAYER_RADIUS);
         if (p) {
-          ctx.strokeStyle = "#38bdf8";
-          ctx.lineWidth = 1.4;
-          ctx.shadowColor = "rgba(56, 189, 248, 0.8)";
+          ctx.strokeStyle = isMobileSkyPrestige ? "#e8c682" : "#38bdf8";
+          ctx.lineWidth = isMobileSkyPrestige ? 1.25 : 1.4;
+          ctx.shadowColor = isMobileSkyPrestige
+            ? "rgba(232, 198, 130, 0.72)"
+            : "rgba(56, 189, 248, 0.8)";
           ctx.shadowBlur = 8;
           const r = 15;
           const tick = 5;
           // Four precision corner arcs/ticks
           ctx.beginPath();
+          if (isMobileSkyPrestige) ctx.setLineDash([12, 7]);
           ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.setLineDash([]);
           ctx.beginPath();
           ctx.moveTo(p.x - r - tick, p.y); ctx.lineTo(p.x - r + 2, p.y);
           ctx.moveTo(p.x + r - 2, p.y); ctx.lineTo(p.x + r + tick, p.y);
@@ -4026,6 +4346,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       if (t.showSatellites && satArc && satArc.points.length >= 2) {
         const tmpArc = new THREE.Vector3();
         ctx.save();
+        const arcClip = getSkyClip();
+        if (arcClip?.mode === "path") ctx.clip(arcClip.path);
+        else if (arcClip?.mode === "all") {
+          ctx.beginPath();
+          ctx.rect(0, 0, 0, 0);
+          ctx.clip();
+        }
         ctx.lineCap = "round";
         for (let i = 0; i < satArc.points.length - 1; i++) {
           const pA = satArc.points[i];
@@ -4074,6 +4401,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       // 8C. Planetary Moons in True Optical Separation on Sky Dome (when zoomed <= 8° or parent selected)
       if (t.showBodies && planetMoons.length > 0 && (camFovRef.current <= 8 || sel?.type === "planet")) {
         ctx.save();
+        const moonClip = getSkyClip();
+        if (moonClip?.mode === "path") ctx.clip(moonClip.path);
+        else if (moonClip?.mode === "all") {
+          ctx.beginPath();
+          ctx.rect(0, 0, 0, 0);
+          ctx.clip();
+        }
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         for (const pm of planetMoons) {
@@ -4104,8 +4438,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           const cx = w * 0.5;
           const cy = h * 0.5;
           ctx.save();
-          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = isMobileSkyPrestige
+            ? "rgba(232, 198, 130, 0.78)"
+            : "rgba(56, 189, 248, 0.78)";
+          ctx.lineWidth = 1.3;
           ctx.setLineDash([6, 4]);
           if (preset.shape === "circle") {
             ctx.beginPath();
@@ -4118,7 +4454,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           }
           ctx.setLineDash([]);
           ctx.font = "600 9.5px ui-monospace, monospace";
-          ctx.fillStyle = "rgba(186, 230, 253, 0.92)";
+          ctx.fillStyle = isMobileSkyPrestige
+            ? "rgba(246, 228, 188, 0.94)"
+            : "rgba(186, 230, 253, 0.92)";
           ctx.textAlign = "center";
           ctx.shadowColor = "rgba(0,0,0,0.9)";
           ctx.shadowBlur = 4;
@@ -4134,10 +4472,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       ctx.restore();
     };
 
-    animate();
+    renderer.setAnimationLoop(animate);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      renderer.setAnimationLoop(null);
+      vrController.dispose();
+      skyVrRef.current = null;
       dom.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUpOrCancel);
@@ -4146,6 +4486,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onOrientationChange);
       window.clearTimeout(orientationResizeTimer);
+      horizonTex.dispose();
+      groundCapTex.dispose();
+      landscapeMesh.geometry.dispose();
+      landscapeMat.dispose();
       renderer.dispose();
       if (dom.parentNode) dom.parentNode.removeChild(dom);
     };
@@ -4186,9 +4530,174 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
   const isLive = timeOffsetMinutes === 0 && warpSpeed === 0;
 
+  useEffect(() => {
+    vrActionRef.current = {
+      jumpTonight: handleJumpTonight,
+      pickSkyAt: (azDeg, altDeg) => {
+        const angularDistDeg = (az1: number, alt1: number, az2: number, alt2: number) => {
+          const dAz = ((((az1 - az2 + 540) % 360) - 180) * Math.PI) / 180;
+          const a1 = (alt1 * Math.PI) / 180;
+          const a2 = (alt2 * Math.PI) / 180;
+          const cosD = Math.max(
+            -1,
+            Math.min(1, Math.sin(a1) * Math.sin(a2) + Math.cos(a1) * Math.cos(a2) * Math.cos(dAz)),
+          );
+          return (Math.acos(cosD) * 180) / Math.PI;
+        };
+
+        let bestLabel: string | null = null;
+        let bestDist = 7.5;
+
+        const vrBodies = [
+          { name: "Sun", azimuthDeg: solarState.azimuthDeg, altitudeDeg: solarState.altitudeDeg, mag: -26.7 },
+          { name: "Moon", azimuthDeg: topoMoon.azimuthDeg, altitudeDeg: topoMoon.altitudeDeg, mag: topoMoon.mag },
+          ...topoPlanets,
+        ];
+
+        for (const b of vrBodies) {
+          const d = angularDistDeg(azDeg, altDeg, b.azimuthDeg, b.altitudeDeg);
+          if (d < bestDist) {
+            bestDist = d;
+            bestLabel = `${b.name.toUpperCase()}  ·  Az ${Math.round(b.azimuthDeg)}°  El ${Math.round(b.altitudeDeg)}°  Mag ${b.mag.toFixed(1)}`;
+          }
+        }
+        for (const s of topoStars) {
+          if (!s.name || s.mag > 3.2) continue;
+          const d = angularDistDeg(azDeg, altDeg, s.azimuthDeg, s.altitudeDeg);
+          if (d < bestDist) {
+            bestDist = d;
+            bestLabel = `STAR ${s.name.toUpperCase()}  ·  Az ${Math.round(s.azimuthDeg)}°  El ${Math.round(s.altitudeDeg)}°  Mag ${s.mag.toFixed(2)}`;
+          }
+        }
+        if (!bestLabel) {
+          for (const c of constellations) {
+            const d = angularDistDeg(azDeg, altDeg, c.centerAzDeg, c.centerAltDeg);
+            if (d < 12) {
+              bestLabel = `CONSTELLATION ${c.name.toUpperCase()}  ·  Az ${Math.round(c.centerAzDeg)}°  El ${Math.round(c.centerAltDeg)}°`;
+              break;
+            }
+          }
+        }
+        return bestLabel;
+      },
+    };
+  }, [handleJumpTonight, solarState, topoMoon, topoPlanets, topoStars, constellations]);
+
+  useEffect(() => {
+    skyVrRef.current?.syncState({
+      locationName: location.name,
+      clockLabel: `${localClock.dateStr} ${localClock.time} ${localClock.tzLabel}`,
+      isLive,
+      warpSpeed,
+      showConstellations,
+      showNames,
+      showArt,
+      showMilkyWay,
+      showAtmosphere,
+      showGround,
+      showBodies,
+      showComets,
+      showSatellites,
+      bodyLabels: [
+        {
+          id: "sun",
+          label: "Sun",
+          azDeg: solarState.azimuthDeg,
+          altDeg: solarState.altitudeDeg,
+          color: "#fde68a",
+          scale: 6.6,
+        },
+        {
+          id: "moon",
+          label: "Moon",
+          azDeg: topoMoon.azimuthDeg,
+          altDeg: topoMoon.altitudeDeg,
+          color: "#f8fafc",
+          scale: 6.4,
+        },
+        ...topoPlanets.map((b) => ({
+          id: b.id,
+          label: b.name,
+          azDeg: b.azimuthDeg,
+          altDeg: b.altitudeDeg,
+          color: "#f6e4bc",
+          scale: 5.4,
+        })),
+      ],
+      constellationLabels: constellations.map((c) => ({
+        id: c.abbreviation,
+        label: c.name,
+        azDeg: c.centerAzDeg,
+        altDeg: c.centerAltDeg,
+        color: "rgba(219, 234, 254, 0.88)",
+      })),
+    });
+  }, [
+    location.name,
+    localClock.dateStr,
+    localClock.time,
+    localClock.tzLabel,
+    isLive,
+    warpSpeed,
+    showConstellations,
+    showNames,
+    showArt,
+    showMilkyWay,
+    showAtmosphere,
+    showGround,
+    showBodies,
+    showComets,
+    showSatellites,
+    solarState,
+    topoMoon,
+    topoPlanets,
+    constellations,
+  ]);
+
+  const handleEnterVr = useCallback(async () => {
+    setVrError(null);
+    try {
+      await skyVrRef.current?.enterVr();
+    } catch {
+      setVrError("Unable to start WebXR session on this browser.");
+    }
+  }, []);
+
+  const openMobileControls = (panel: "menu" | "layers" | "time") => {
+    void triggerLightHaptic();
+    setMobilePopover(panel);
+  };
+
+  const closeMobileControls = () => {
+    setMobilePopover(null);
+    mobileMenuButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const openMobileGyroCalibration = () => {
+    setMobilePopover(null);
+    void handleOpenGyroCalibration();
+  };
+
+  const renderMobileZoom = (direction: "in" | "out") => (
+    <button
+      type="button"
+      onClick={() => {
+        void triggerLightHaptic();
+        camFovRef.current = direction === "in"
+          ? Math.max(0.5, camFovRef.current * 0.68)
+          : Math.min(86, camFovRef.current * 1.45);
+      }}
+      aria-label={direction === "in" ? "Zoom In" : "Zoom Out"}
+      title={direction === "in" ? "Zoom In" : "Zoom Out"}
+      className={mobileStyles.control}
+    >
+      <SkyRasterIcon name={direction === "in" ? "plus" : "minus"} />
+    </button>
+  );
+
   return (
     <div
-      className={`relative h-[100dvh] w-screen overflow-hidden bg-[#01030a] font-sans text-slate-100 select-none ${
+      className={`${mobileStyles.viewport} relative h-[100dvh] w-screen overflow-hidden bg-[#01030a] font-sans text-slate-100 select-none ${
         nightVision ? "sepia saturate-[400%] hue-rotate-[-50deg] brightness-[0.82]" : ""
       }`}
     >
@@ -4198,11 +4707,58 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       {/* ── Crisp 2D Typography & Reticle Overlay ─────────────────────────── */}
       <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
-      {/* ── 1. Compact Corner-Pinned Luxury Top Header Bar ────────────────── */}
+      {isCompactMobileDeck ? (
+        !viewMode && (
+          <header className={mobileStyles.header}>
+            <Link href="/" aria-label="Back to Home" title="Back to Home" className={mobileStyles.control}>
+              <SkyRasterIcon name="back" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover(null);
+                setIsLocationModalOpen(true);
+              }}
+              title="Change Observer Location or Use GPS"
+              className={`${mobileStyles.control} ${mobileStyles.location} min-w-0 text-sm`}
+            >
+              <span className="truncate">{location.name}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover(null);
+                setIsTimeModalOpen(true);
+              }}
+              aria-label={`Open Date & Time Controls: ${localClock.dateStr}, ${localClock.time}`}
+              title={`${localClock.dateStr} · Open Date & Time Controls`}
+              className={`${mobileStyles.control} shrink-0 font-mono text-xs whitespace-nowrap tabular-nums`}
+            >
+              <span className={mobileStyles.status} data-live={isLive} />
+              {!isPortraitDeck && <span className="text-white/75">{localClock.dateStr}</span>}
+              <span>{localClock.time}</span>
+              <span className="text-white/75">{localClock.tzLabel}</span>
+            </button>
+            {canToggleOrientation && (
+              <button
+                type="button"
+                onClick={handleToggleOrientation}
+                disabled={isRotating}
+                aria-label={isPortraitViewport ? "Switch to landscape" : "Switch to portrait"}
+                title={isPortraitViewport ? "Switch to Landscape" : "Switch to Portrait"}
+                className={mobileStyles.control}
+              >
+                <SkyRasterIcon name="rotate" />
+              </button>
+            )}
+          </header>
+        )
+      ) : (
       <header
-        className={`pointer-events-none fixed inset-x-0 top-0 z-30 px-safe pt-safe transition-opacity duration-300 sm:px-2.5 sm:pt-2.5 ${
-          viewMode ? "opacity-0" : "opacity-100"
-        }`}
+        className={`pointer-events-none fixed inset-x-0 top-0 z-30 px-safe pt-safe transition-opacity duration-300 sm:px-2.5 sm:pt-2.5 ${viewMode ? "opacity-0" : "opacity-100"}`}
+        inert={viewMode}
       >
         <div
           className={`flex w-full items-center justify-between gap-2 ${
@@ -4444,19 +5000,24 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           </div>
         </div>
       </header>
+      )}
 
       {/* ── Right-Edge Dual-Axis Aerospace Attitude HUD (Elevation Ladder + Azimuth Tape) ──
           Positioned along the right margin symmetrically opposite the left N/E/S/W/Z rail
           so the central sky dome stays 100% unobstructed. */}
       <aside
         aria-hidden="true"
-        className={`pointer-events-none fixed top-1/2 right-2.5 z-20 flex -translate-y-1/2 flex-col items-end gap-2 pr-safe transition-opacity duration-300 select-none sm:right-4 ${
+        className={`pointer-events-none ${isCompactMobileDeck ? "absolute" : "fixed"} top-1/2 right-2.5 z-20 flex -translate-y-1/2 flex-col items-end gap-2 pr-safe transition-opacity duration-300 select-none sm:right-4 ${
           viewMode || liveSelectedTarget ? "opacity-0" : "opacity-100"
         }`}
       >
         {/* 1. Borderless Optical Vertical Elevation Pitch Ladder (+90° Zenith -> 0° Horizon -> -30°) */}
         <div className="flex flex-col items-end bg-transparent px-1 py-1">
-          <span className="mb-1.5 font-mono text-[8px] tracking-[0.22em] text-sky-300/90 uppercase drop-shadow-[0_1px_4px_rgba(0,0,0,1)]">
+          <span
+            className={`mb-1.5 font-mono text-[8px] tracking-[0.22em] uppercase drop-shadow-[0_1px_4px_rgba(0,0,0,1)] ${
+              isPrestigeMobile ? "text-[#e8c682]/90" : "text-sky-300/90"
+            }`}
+          >
             EL
           </span>
 
@@ -4482,7 +5043,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                     <span
                       className={`font-mono text-[7.5px] leading-none tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,1)] ${
                         isHorizon
-                          ? "font-semibold text-sky-300"
+                          ? isPrestigeMobile
+                            ? "font-semibold text-white"
+                            : "font-semibold text-sky-300"
                           : deg === 90
                             ? "text-[#e8c682]"
                             : "text-white/75"
@@ -4494,7 +5057,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                   <span
                     className={
                       isHorizon
-                        ? "h-[1.5px] w-3 bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]"
+                        ? isPrestigeMobile
+                          ? "h-[1.5px] w-3 bg-white/85 shadow-[0_0_5px_rgba(0,0,0,0.9)]"
+                          : "h-[1.5px] w-3 bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]"
                         : isMajor
                           ? "h-px w-2 bg-white/70"
                           : "h-px w-1.5 bg-white/35"
@@ -4512,14 +5077,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
               }}
               className="absolute top-0 right-0 flex -translate-y-1/2 items-center will-change-transform"
             >
-              <div className="h-[1.5px] w-3.5 bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.95)]" />
-              <div className="h-0 w-0 border-y-[3.5px] border-r-[4.5px] border-y-transparent border-r-sky-400" />
+              <div
+                className={
+                  isPrestigeMobile
+                    ? "h-[1.5px] w-3.5 bg-[#e8c682] shadow-[0_0_8px_rgba(232,198,130,0.9)]"
+                    : "h-[1.5px] w-3.5 bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.95)]"
+                }
+              />
+              <div
+                className={
+                  isPrestigeMobile
+                    ? "h-0 w-0 border-y-[3.5px] border-r-[4.5px] border-y-transparent border-r-[#e8c682]"
+                    : "h-0 w-0 border-y-[3.5px] border-r-[4.5px] border-y-transparent border-r-sky-400"
+                }
+              />
             </div>
           </div>
 
           <span
             ref={compassAltTextRef}
-            className="mt-1.5 font-mono text-[10.5px] font-semibold tracking-wider text-sky-200 tabular-nums drop-shadow-[0_1px_5px_rgba(0,0,0,1)]"
+            className={`mt-1.5 font-mono text-[10.5px] font-semibold tracking-wider tabular-nums drop-shadow-[0_1px_5px_rgba(0,0,0,1)] ${
+              isPrestigeMobile ? "text-[#f6e4bc]" : "text-sky-200"
+            }`}
           >
             +26°
           </span>
@@ -4531,7 +5110,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             <span className="text-[8px] tracking-[0.20em] text-white/65 uppercase">AZ</span>
             <span
               ref={compassAzTextRef}
-              className="font-semibold tracking-wider text-sky-100 tabular-nums"
+              className={`font-semibold tracking-wider tabular-nums ${
+                isPrestigeMobile ? "text-white/95" : "text-sky-100"
+              }`}
             >
               135° SE
             </span>
@@ -4541,8 +5122,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             style={{ width: `${COMPASS_TAPE_VIEWPORT_PX}px` }}
             className="relative mt-1 h-4 overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_18%,black_82%,transparent)]"
           >
-            {/* Center Arctic-Cyan Index Hairline */}
-            <div className="pointer-events-none absolute top-0 left-1/2 z-10 h-full w-px -translate-x-1/2 bg-sky-400" />
+            {/* Center Index Hairline */}
+            <div
+              className={`pointer-events-none absolute top-0 left-1/2 z-10 h-full w-px -translate-x-1/2 ${
+                isPrestigeMobile ? "bg-[#e8c682]" : "bg-sky-400"
+              }`}
+            />
 
             {/* Seamless 720° Sliding Azimuth Strip */}
             <div
@@ -4596,7 +5181,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       </aside>
 
       {/* ── Daytime Helper Pill (Desktop only — mobile already has 21:00 in Time & Atmos in Layers) ── */}
-      {!isCompactMobileDeck && solarState.isDaylight && showAtmosphere && !liveSelectedTarget && (
+      {!viewMode && !isCompactMobileDeck && solarState.isDaylight && showAtmosphere && !liveSelectedTarget && (
         <div className="pointer-events-auto fixed top-18 left-1/2 z-20 -translate-x-1/2">
           <div className="flex items-center gap-2 rounded-full border border-white/[0.11] bg-[#040916]/78 py-1.5 pr-2 pl-3.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xl">
             <Sun className="h-3.5 w-3.5 text-amber-300" />
@@ -4621,7 +5206,65 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         </div>
       )}
 
-      {/* ── Left Chamfered Aerospace Cardinal & Optical Zoom Rail ─────────── */}
+      {/* ── Left Cardinal & Optical Zoom Controls (Borderless Mobile Optical Ticks vs Desktop Rail) ── */}
+      {isPrestigeMobile ? (
+        <>
+          {/* Borderless Floating N · E · S · W · Z Luminous Swiss-Dial Markers (zero heavy left slab!) */}
+          <div
+            inert={viewMode || Boolean(liveSelectedTarget)}
+            className={`${isCompactMobileDeck ? "absolute" : "fixed"} top-1/2 left-2 z-20 -translate-y-1/2 pl-safe transition-opacity duration-300 sm:left-3 ${
+              viewMode || liveSelectedTarget
+                ? "pointer-events-none opacity-0"
+                : "pointer-events-auto opacity-100"
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1.5 py-1">
+              {[
+                { label: "N", az: 0, alt: 24, tone: "rose" as const },
+                { label: "E", az: 90, alt: 24, tone: "silver" as const },
+                { label: "S", az: 180, alt: 24, tone: "silver" as const },
+                { label: "W", az: 270, alt: 24, tone: "silver" as const },
+                { label: "Z", az: hudTelemetry.az, alt: 86, tone: "gold" as const },
+              ].map((dir) => (
+                <button
+                  key={dir.label}
+                  ref={(el) => {
+                    cardinalBtnRefs.current[dir.label] = el;
+                  }}
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    flyCameraTo(dir.az, dir.alt);
+                  }}
+                  title={dir.label === "Z" ? "Look at Zenith (90°)" : `Face ${dir.label}`}
+                  className={`relative flex h-7 w-8 cursor-pointer items-center justify-center rounded-full font-mono text-[11px] font-semibold [text-shadow:0_1px_6px_rgba(0,0,0,0.95)] transition-[transform,opacity,color,text-shadow] duration-200 ease-out active:scale-90 ${
+                    dir.tone === "rose"
+                      ? "text-rose-400/65"
+                      : dir.tone === "gold"
+                        ? "text-[#e8c682]/60"
+                        : "text-slate-200/55"
+                  }`}
+                >
+                  <span
+                    ref={(el) => {
+                      cardinalDotRefs.current[dir.label] = el;
+                    }}
+                    aria-hidden="true"
+                    style={{ opacity: 0, transform: "scale(0.35)" }}
+                    className={`pointer-events-none absolute left-0.5 h-1.5 w-1.5 rounded-full transition-[transform,opacity] duration-200 ease-out ${
+                      dir.tone === "rose"
+                        ? "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.95)]"
+                        : "bg-[#e8c682] shadow-[0_0_8px_rgba(232,198,130,0.95)]"
+                    }`}
+                  />
+                  {dir.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+        </>
+      ) : (
       <div
         className={`fixed top-1/2 left-2.5 z-20 -translate-y-1/2 pl-safe transition-opacity duration-300 sm:left-3.5 ${
           isPortraitDeck ? "block" : "hidden md:block"
@@ -4683,10 +5326,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           </div>
         </SkyHudFrame>
       </div>
+      )}
 
       {/* ── Bottom-Left Live Coordinate Telemetry Strip ───────────────────── */}
       <div
-        className={`pointer-events-none fixed bottom-20 left-4 z-20 hidden items-center gap-3 rounded-full border border-white/[0.08] bg-[#040916]/62 px-3.5 py-1.5 font-mono text-[10px] text-slate-400 backdrop-blur-xl transition-opacity duration-300 sm:left-6 lg:flex ${
+        className={`pointer-events-none fixed bottom-20 left-4 z-20 hidden items-center gap-3 rounded-full border border-white/[0.08] bg-[#040916]/62 px-3.5 py-1.5 font-mono text-[10px] text-slate-400 backdrop-blur-xl transition-opacity duration-300 sm:left-6 ${isCompactMobileDeck ? "" : "lg:flex"} ${
           viewMode ? "opacity-0" : "opacity-100"
         }`}
       >
@@ -4722,15 +5366,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       </div>
 
       {/* ── Subtle Auto-Dismissing Notice When Trying to Drag While Gyro Is Active ── */}
-      {gyroDragNotice && gyroEnabled && (
+      {gyroDragNotice && gyroEnabled && !viewMode && (
         <div className="pointer-events-none fixed bottom-18 left-1/2 z-35 -translate-x-1/2 px-4">
           <div className="pointer-events-auto">
-            <SkyHudFrame chamferPx={8} tone="cyan" density="frosted">
-              <div className="flex items-center gap-2.5 py-1.5 pr-2 pl-3.5 text-[11px] text-slate-100">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
-                <span className="whitespace-nowrap">
-                  Gyro aktif — matikan Gyro untuk observasi manual
-                </span>
+            {isPrestigeMobile ? (
+              <div className="flex items-center gap-2.5 rounded-full border border-white/[0.14] bg-[#030710]/84 py-1.5 pr-1.5 pl-3.5 text-[11px] text-slate-100 shadow-[0_12px_30px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-xl">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                <span className="whitespace-nowrap">Gyro active — turn off to pan manually</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -4739,12 +5381,33 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                     setGyroStatus("idle");
                     setGyroDragNotice(false);
                   }}
-                  className="cursor-pointer border border-sky-300/40 bg-sky-400/18 px-2.5 py-0.5 font-mono text-[10px] font-medium text-sky-100 transition-colors hover:bg-sky-400/30 active:scale-95"
+                  className="cursor-pointer rounded-full border border-[#e8c682]/45 bg-[#e8c682]/18 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[#f6e4bc] transition-colors hover:bg-[#e8c682]/28 active:scale-95"
                 >
-                  Matikan
+                  Turn Off
                 </button>
               </div>
-            </SkyHudFrame>
+            ) : (
+              <SkyHudFrame chamferPx={8} tone="cyan" density="frosted">
+                <div className="flex items-center gap-2.5 py-1.5 pr-2 pl-3.5 text-[11px] text-slate-100">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+                  <span className="whitespace-nowrap">
+                    Gyro active — turn off to pan manually
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      setGyroEnabled(false);
+                      setGyroStatus("idle");
+                      setGyroDragNotice(false);
+                    }}
+                    className="cursor-pointer border border-sky-300/40 bg-sky-400/18 px-2.5 py-0.5 font-mono text-[10px] font-medium text-sky-100 transition-colors hover:bg-sky-400/30 active:scale-95"
+                  >
+                    Turn Off
+                  </button>
+                </div>
+              </SkyHudFrame>
+            )}
           </div>
         </div>
       )}
@@ -4754,7 +5417,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         <div className="pointer-events-auto fixed bottom-20 left-1/2 z-30 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2">
           <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-amber-400/30 bg-[#040916]/90 px-3.5 py-2 text-[11px] text-amber-100 shadow-xl backdrop-blur-xl">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              {isCompactMobileDeck ? <SkyRasterIcon name="warning" /> : <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
               <span>{deviceWarning}</span>
             </div>
             <button
@@ -4763,375 +5426,347 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
               aria-label="Dismiss hardware advisory"
               className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/[0.08] text-slate-300 hover:bg-white/15 hover:text-white"
             >
-              <X className="h-3 w-3" />
+              {isCompactMobileDeck ? <SkyRasterIcon name="close" /> : <X className="h-3 w-3" />}
             </button>
           </div>
         </div>
       )}
 
-      {/* ── 2. Bottom Observatory Dock (Mobile Wrapped Command Pill vs Desktop Full Dock) ── */}
+      {/* Mobile control panels and toolbar */}
       {isCompactMobileDeck ? (
+        !viewMode && (
         <>
-          {/* Dismiss backdrop when a mobile popover is open */}
-          {mobilePopover && (
-            <div
-              onClick={() => setMobilePopover(null)}
-              onMouseDown={(e) => e.stopPropagation()}
-              className="fixed inset-0 z-25 bg-black/25"
-            />
+          {mobilePopover === "menu" && (
+            <section
+              id="sky-controls-menu"
+              aria-labelledby="sky-controls-title"
+              className={`${mobileStyles.panel} ${isPortraitDeck ? mobileStyles.menuPortrait : ""}`}
+            >
+              <div className={mobileStyles.panelHeading}>
+                <h2 ref={mobilePanelHeadingRef} tabIndex={-1} id="sky-controls-title" className="flex-1 text-sm font-semibold">Controls</h2>
+                <button type="button" onClick={closeMobileControls} aria-label="Close menu" className={mobileStyles.control}>
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              {gyroSupported && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleGyro()}
+                    aria-pressed={gyroEnabled}
+                    className={mobileStyles.row}
+                  >
+                    <SkyRasterIcon name="gyro" />
+                    <span className="flex-1">Gyroscope</span>
+                    <span className="text-xs text-white/80">
+                      {gyroStatus === "denied" ? "Permission denied"
+                        : gyroStatus === "no_signal" ? "No signal"
+                        : gyroEnabled ? `Active · ${gyroHeadingSource === "native" ? "True N"
+                          : gyroHeadingSource === "absolute" ? "Abs"
+                          : gyroHeadingSource === "webkit-compass" ? "Compass" : "Gyro"}`
+                        : "Off"}
+                    </span>
+                  </button>
+                  {gyroEnabled && (
+                    <button type="button" onClick={openMobileGyroCalibration} className={mobileStyles.row}>
+                      <SkyRasterIcon name="gyro" />
+                      <span className="flex-1">Gyroscope calibration</span>
+                      {Math.abs(gyroCalibration.azimuthOffsetDeg) >= 0.5 && (
+                        <span className="text-xs text-[#ecd4a4] tabular-nums">{formatElevationShort(gyroCalibration.azimuthOffsetDeg)}</span>
+                      )}
+                      <SkyRasterIcon name="next" />
+                    </button>
+                  )}
+                </>
+              )}
+              <button type="button" onClick={() => openMobileControls("layers")} className={mobileStyles.row}>
+                <SkyRasterIcon name="layers" />
+                <span className="flex-1">Layers</span>
+                <SkyRasterIcon name="next" />
+              </button>
+              <button type="button" onClick={() => openMobileControls("time")} className={mobileStyles.row}>
+                <SkyRasterIcon name="time" />
+                <span className="flex-1">Time</span>
+                {!isLive && <span className="text-xs text-[#ecd4a4]">{warpSpeed ? "Warp" : "Sim"}</span>}
+                <SkyRasterIcon name="next" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerLightHaptic();
+                  setMobilePopover(null);
+                  setIsObservingModalOpen(true);
+                }}
+                className={mobileStyles.row}
+              >
+                <SkyRasterMoonPhase phaseDeg={topoMoon.phaseDeg ?? 120} />
+                <span className="flex-1">Observing conditions</span>
+                <span className="text-xs text-[#ecd4a4] tabular-nums" title="Moon illumination">
+                  {Math.round((topoMoon.illuminationFraction ?? 0.5) * 100)}%
+                </span>
+                <SkyRasterIcon name="next" />
+              </button>
+            </section>
           )}
 
-          {/* Chamfered Aerospace Sky Layers Popover */}
           {mobilePopover === "layers" && (
-            <div
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto fixed bottom-18 left-1/2 z-30 w-[min(94vw,520px)] -translate-x-1/2"
-            >
-              <SkyHudFrame chamferPx={14} tone="cyan" density="frosted" accentNotches className="w-full">
-                <div className="w-full p-3.5">
-                  <div className="mb-2.5 flex items-center justify-between border-b border-white/[0.08] px-1 pb-2">
-                    <span className="font-mono text-[10.5px] font-medium tracking-[0.22em] text-sky-200 uppercase">
-                      Sky Layers &amp; Optics
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {gyroSupported && (
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenGyroCalibration()}
-                          className="inline-flex h-9 items-center gap-1.5 border border-emerald-400/35 bg-emerald-400/[0.10] px-2.5 font-mono text-[10px] font-semibold text-emerald-100 active:scale-95"
-                        >
-                          <TargetReticleIcon className="h-3.5 w-3.5 text-emerald-300" />
-                          <span>Calibrate</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void triggerLightHaptic();
-                          camFovRef.current = Math.max(0.5, camFovRef.current * 0.68);
-                        }}
-                        className="inline-flex h-9 items-center gap-1.5 border border-sky-300/30 bg-sky-400/[0.08] px-3 font-mono text-xs font-semibold text-sky-100 active:scale-95"
-                      >
-                        <ZoomIn className="h-4 w-4 text-sky-300" />
-                        <span>+</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void triggerLightHaptic();
-                          camFovRef.current = Math.min(86, camFovRef.current * 1.45);
-                        }}
-                        className="inline-flex h-9 items-center gap-1.5 border border-sky-300/30 bg-sky-400/[0.08] px-3 font-mono text-xs font-semibold text-sky-100 active:scale-95"
-                      >
-                        <ZoomOut className="h-4 w-4 text-sky-300" />
-                        <span>−</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMobilePopover(null)}
-                        aria-label="Close layers drawer"
-                        className="flex h-9 w-9 items-center justify-center border border-white/14 bg-white/[0.05] text-slate-200 active:scale-95"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
+            <section id="sky-controls-layers" aria-labelledby="sky-controls-title-layers" className={`${mobileStyles.panel} ${mobileStyles.widePanel}`}>
+              <div className={mobileStyles.panelHeading}>
+                <button type="button" onClick={() => openMobileControls("menu")} aria-label="Back to menu" className={mobileStyles.control}>
+                  <SkyRasterIcon name="back" />
+                </button>
+                <h2 id="sky-controls-title-layers" ref={mobilePanelHeadingRef} tabIndex={-1} className="min-w-0 flex-1 text-sm font-semibold">Layers</h2>
+                {gyroSupported && (
+                  <button type="button" onClick={openMobileGyroCalibration} className={`${mobileStyles.control} text-xs`}>
+                    <SkyRasterIcon name="gyro" />
+                    <span>Calibrate</span>
+                  </button>
+                )}
+                <button type="button" onClick={closeMobileControls} aria-label="Close menu" className={mobileStyles.control}>
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="p-2.5">
+                <div className={mobileStyles.layerGrid}>
+                  {[
+                    { label: "Lines", active: showConstellations, toggle: () => setShowConstellations((p) => !p), icon: <SkyRasterIcon name="lines" />, accent: "gold" as const },
+                    { label: "Names", active: showNames, toggle: () => setShowNames((p) => !p), icon: <SkyRasterIcon name="names" />, accent: "gold" as const },
+                    { label: "Artwork", active: showArt, toggle: () => setShowArt((p) => !p), icon: <SkyRasterIcon name="art" />, accent: "gold" as const },
+                    { label: "Milky Way", active: showMilkyWay, toggle: () => setShowMilkyWay((p) => !p), icon: <SkyRasterIcon name="galaxy" />, accent: "gold" as const },
+                    { label: "Atmos", active: showAtmosphere, toggle: () => setShowAtmosphere((p) => !p), icon: <SkyRasterIcon name="atmosphere" />, accent: "gold" as const },
+                    { label: "Ground", active: showGround, toggle: () => setShowGround((p) => !p), icon: <SkyRasterIcon name="ground" />, accent: "gold" as const },
+                    { label: "Azimuth", active: showAzimuthGrid, toggle: () => setShowAzimuthGrid((p) => !p), icon: <SkyRasterIcon name="azimuth" />, accent: "gold" as const },
+                    { label: "Equator", active: showEquatorialGrid, toggle: () => setShowEquatorialGrid((p) => !p), icon: <SkyRasterIcon name="equator" />, accent: "gold" as const },
+                    { label: "Planets", active: showBodies, toggle: () => setShowBodies((p) => !p), icon: <SkyRasterIcon name="planets" />, accent: "gold" as const },
+                    { label: `Comets${topoComets.length > 0 ? ` (${topoComets.length})` : ""}`, active: showComets, toggle: () => setShowComets((p) => !p), icon: <SkyRasterIcon name="comet" />, accent: "gold" as const },
+                    { label: `Meteors${topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`, active: showMeteors, toggle: () => setShowMeteors((p) => !p), icon: <SkyRasterIcon name="meteor" />, accent: "gold" as const },
+                    { label: "Deep Sky", active: showNebulae, toggle: () => setShowNebulae((p) => !p), icon: <SkyRasterIcon name="deep-sky" />, accent: "gold" as const },
+                    { label: `Sats (${topoSats.satellites.length})`, active: showSatellites, toggle: () => setShowSatellites((p) => !p), icon: <SkyRasterIcon name="satellite" />, accent: "emerald" as const },
+                    { label: "Night Red", active: nightVision, toggle: () => setNightVision((p) => !p), icon: <SkyRasterIcon name="night" />, accent: "rose" as const },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        void triggerLightHaptic();
+                        item.toggle();
+                      }}
+                      aria-pressed={item.active}
+                      className={`relative flex cursor-pointer flex-col items-center justify-center min-h-11 gap-1 border px-1.5 py-2 text-[10.5px] font-medium transition-all active:scale-95 ${
+                        item.active
+                          ? item.accent === "emerald"
+                            ? "border-emerald-400/42 bg-emerald-400/15 text-emerald-100 shadow-[inset_0_1px_0_rgba(52,211,153,0.22)]"
+                            : item.accent === "rose"
+                              ? "border-rose-400/45 bg-rose-500/18 text-rose-100 shadow-[inset_0_1px_0_rgba(251,113,133,0.22)]"
+                              : "border-[#e8c682]/42 bg-[#e8c682]/15 text-[#f6e4bc] shadow-[inset_0_1px_0_rgba(232,198,130,0.25)]"
+                          : "border-white/[0.08] bg-white/[0.03] text-slate-300/85 hover:bg-white/[0.07]"
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="leading-tight text-center">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
 
-                  <div className="grid grid-cols-4 gap-2">
-                    {[
-                      { label: "Lines", active: showConstellations, toggle: () => setShowConstellations((p) => !p), icon: <ConstellationLinesIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Names", active: showNames, toggle: () => setShowNames((p) => !p), icon: <StarLabelsIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Art", active: showArt, toggle: () => setShowArt((p) => !p), icon: <MythologyArtIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Milky Way", active: showMilkyWay, toggle: () => setShowMilkyWay((p) => !p), icon: <MilkyWayGalaxyIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Atmos", active: showAtmosphere, toggle: () => setShowAtmosphere((p) => !p), icon: <AtmosphereRayleighIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Ground", active: showGround, toggle: () => setShowGround((p) => !p), icon: <HorizonLandscapeIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Azimuth", active: showAzimuthGrid, toggle: () => setShowAzimuthGrid((p) => !p), icon: <AzimuthGridIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Equator", active: showEquatorialGrid, toggle: () => setShowEquatorialGrid((p) => !p), icon: <EquatorialGridIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: "Planets", active: showBodies, toggle: () => setShowBodies((p) => !p), icon: <SolarPlanetsIcon className="h-5 w-5" />, accent: "sky" as const },
-                      { label: `Comets${topoComets.length > 0 ? ` (${topoComets.length})` : ""}`, active: showComets, toggle: () => setShowComets((p) => !p), icon: <CometOrbitIcon className="h-6 w-6" />, accent: "sky" as const },
-                      { label: `Meteors${topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`, active: showMeteors, toggle: () => setShowMeteors((p) => !p), icon: <MeteorShowerIcon className="h-6 w-6" />, accent: "sky" as const },
-                      { label: "Deep Sky", active: showNebulae, toggle: () => setShowNebulae((p) => !p), icon: <DeepSkyNebulaIcon className="h-5 w-5 text-fuchsia-300" />, accent: "sky" as const },
-                      { label: `Sats (${topoSats.satellites.length})`, active: showSatellites, toggle: () => setShowSatellites((p) => !p), icon: <OrbitalSatelliteIcon className="h-5 w-5" />, accent: "emerald" as const },
-                      { label: "Night Red", active: nightVision, toggle: () => setNightVision((p) => !p), icon: <NightVisionApertureIcon className="h-5 w-5" />, accent: "rose" as const },
-                    ].map((item) => (
+                {/* Telescope Eyepiece / Optical FOV Simulator Strip */}
+                <div className="mt-2.5 border-t border-white/[0.08] pt-2.5">
+                  <div className="mb-1.5 flex items-center justify-between font-mono text-[9.5px] text-slate-400">
+                    <span className="tracking-[0.16em] uppercase">Eyepiece FOV Reticle</span>
+                    <span className="text-[#f3dfb8]/85">
+                      {EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === eyepieceId)?.specLabel ?? ""}
+                    </span>
+                  </div>
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 font-mono text-[10px]">
+                    {EYEPIECE_OPTICAL_PRESETS.map((preset) => (
                       <button
-                        key={item.label}
+                        key={preset.id}
                         type="button"
                         onClick={() => {
                           void triggerLightHaptic();
-                          item.toggle();
+                          setEyepieceId(preset.id);
+                          if (preset.id !== "none") {
+                            camFovRef.current = preset.recommendedCameraFovDeg;
+                          }
                         }}
-                        aria-pressed={item.active}
-                        style={{
-                          clipPath:
-                            "polygon(7px 0%, calc(100% - 7px) 0%, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0% calc(100% - 7px), 0% 7px)",
-                        }}
-                        className={`relative flex cursor-pointer flex-col items-center justify-center gap-1.5 border px-2 py-2.5 text-[11px] font-medium transition-all active:scale-95 ${
-                          item.active
-                            ? item.accent === "emerald"
-                              ? "border-emerald-400/45 bg-emerald-400/16 text-emerald-100"
-                              : item.accent === "rose"
-                                ? "border-rose-400/45 bg-rose-500/18 text-rose-100"
-                                : "border-sky-400/45 bg-sky-400/15 text-sky-50"
-                            : "border-white/[0.08] bg-white/[0.03] text-slate-300"
+                        aria-pressed={eyepieceId === preset.id}
+                        className={`min-h-11 shrink-0 cursor-pointer border px-3 py-1 font-medium transition-colors active:scale-95 ${
+                          eyepieceId === preset.id
+                            ? "border-[#e8c682]/55 bg-[#e8c682]/18 text-[#f6e4bc]"
+                            : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09]"
                         }`}
                       >
-                        {item.icon}
-                        <span className="truncate">{item.label}</span>
+                        {preset.shortLabel}
                       </button>
                     ))}
                   </div>
-
-                  {/* Telescope Eyepiece / Optical FOV Simulator Strip */}
-                  <div className="mt-2.5 border-t border-white/[0.08] pt-2">
-                    <div className="mb-1.5 flex items-center justify-between font-mono text-[9.5px] text-slate-400">
-                      <span className="tracking-wider uppercase">Eyepiece FOV Reticle</span>
-                      <span>
-                        {EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === eyepieceId)?.specLabel ?? ""}
-                      </span>
-                    </div>
-                    <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 font-mono text-[10px]">
-                      {EYEPIECE_OPTICAL_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            void triggerLightHaptic();
-                            setEyepieceId(preset.id);
-                            if (preset.id !== "none") {
-                              camFovRef.current = preset.recommendedCameraFovDeg;
-                            }
-                          }}
-                          className={`shrink-0 cursor-pointer border px-2.5 py-1.5 font-medium transition-colors active:scale-95 ${
-                            eyepieceId === preset.id
-                              ? "border-sky-300/65 bg-sky-400/20 text-sky-100"
-                              : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09]"
-                          }`}
-                        >
-                          {preset.shortLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </div>
-              </SkyHudFrame>
-            </div>
+              </div>
+            </section>
           )}
 
-          {/* Chamfered Aerospace Chronometer Popover */}
           {mobilePopover === "time" && (
-            <div
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto fixed bottom-18 left-1/2 z-30 w-[min(94vw,440px)] -translate-x-1/2"
-            >
-              <SkyHudFrame chamferPx={14} tone="cyan" density="frosted" accentNotches className="w-full">
-                <div className="w-full p-3.5">
-                  <div className="mb-2.5 flex items-center justify-between border-b border-white/[0.08] px-1 pb-2">
+            <section id="sky-controls-time" aria-labelledby="sky-controls-title-time" className={`${mobileStyles.panel} ${mobileStyles.timePanel}`}>
+              <div className={mobileStyles.panelHeading}>
+                <button type="button" onClick={() => openMobileControls("menu")} aria-label="Back to menu" className={mobileStyles.control}>
+                  <SkyRasterIcon name="back" />
+                </button>
+                <h2 id="sky-controls-title-time" ref={mobilePanelHeadingRef} tabIndex={-1} className="min-w-0 flex-1 text-sm font-semibold">Time</h2>
+                <button type="button" onClick={closeMobileControls} aria-label="Close menu" className={mobileStyles.control}>
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="p-2.5">
+                <div className="mb-3 flex items-center justify-between border-b border-white/[0.08] px-0.5 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isLive ? "bg-emerald-400" : "bg-[#e8c682]"
+                      }`}
+                    />
                     <span className="font-mono text-xs text-white tabular-nums">
                       {localClock.time} · <span className="text-slate-400">{localClock.dateStr}</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobilePopover(null);
-                        setIsTimeModalOpen(true);
-                      }}
-                      className="inline-flex h-8 items-center gap-1.5 border border-sky-400/35 bg-sky-400/15 px-3 font-mono text-[10.5px] text-sky-200 active:scale-95"
-                    >
-                      <Calendar className="h-3.5 w-3.5" />
-                      <span>Full Picker</span>
-                    </button>
                   </div>
-                  <div className="grid grid-cols-5 gap-2 font-mono text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setTimeOffsetMinutes((p) => p - 60)}
-                      className="flex flex-col items-center justify-center gap-1 border border-white/[0.1] bg-white/[0.04] py-3 text-slate-200 active:scale-95"
-                    >
-                      <Rewind className="h-4.5 w-4.5" />
-                      <span>-1h</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setWarpSpeed((p) => (p === 0 ? 1 : p === 1 ? 6 : p === 6 ? 36 : 0))
-                      }
-                      className={`flex flex-col items-center justify-center gap-1 border py-3 font-semibold active:scale-95 ${
-                        warpSpeed !== 0
-                          ? "border-sky-300 bg-sky-400 text-slate-950"
-                          : "border-white/[0.14] bg-white/[0.07] text-white"
-                      }`}
-                    >
-                      {warpSpeed !== 0 ? <Pause className="h-4.5 w-4.5" /> : <Play className="h-4.5 w-4.5" />}
-                      <span>
-                        {warpSpeed === 0 ? "Play" : warpSpeed === 1 ? "10m/s" : warpSpeed === 6 ? "1h/s" : "6h/s"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTimeOffsetMinutes((p) => p + 60)}
-                      className="flex flex-col items-center justify-center gap-1 border border-white/[0.1] bg-white/[0.04] py-3 text-slate-200 active:scale-95"
-                    >
-                      <FastForward className="h-4.5 w-4.5" />
-                      <span>+1h</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleJumpTonight}
-                      className="flex flex-col items-center justify-center gap-1 border border-sky-300/20 bg-sky-400/[0.07] py-3 text-sky-200 active:scale-95"
-                    >
-                      <LiveMoonPhaseIcon phaseDeg={48} className="h-4.5 w-4.5" />
-                      <span>21:00</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTimeOffsetMinutes(0);
-                        setWarpSpeed(0);
-                      }}
-                      className={`flex flex-col items-center justify-center gap-1 border py-3 active:scale-95 ${
-                        isLive
-                          ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-200"
-                          : "border-white/[0.1] bg-white/[0.04] text-slate-200"
-                      }`}
-                    >
-                      <RotateCcw className="h-4.5 w-4.5" />
-                      <span>Live</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobilePopover(null);
+                      setIsTimeModalOpen(true);
+                    }}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-[#e8c682]/42 bg-[#e8c682]/16 px-3 font-mono text-[10.5px] font-medium text-[#f6e4bc] transition-colors hover:bg-[#e8c682]/26 active:scale-95"
+                  >
+                    <SkyRasterIcon name="calendar" />
+                    <span>Pick date</span>
+                  </button>
                 </div>
-              </SkyHudFrame>
-            </div>
+                <div className="grid grid-cols-5 gap-1 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setTimeOffsetMinutes((p) => p - 60)}
+                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-white/[0.1] bg-white/[0.04] py-2.5 text-slate-200 transition-colors hover:bg-white/[0.09] active:scale-95"
+                  >
+                    <SkyRasterIcon name="rewind" />
+                    <span>-1h</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWarpSpeed((p) => (p === 0 ? 1 : p === 1 ? 6 : p === 6 ? 36 : 0))
+                    }
+                    className={`flex cursor-pointer flex-col items-center justify-center min-h-11 gap-1 border py-2 font-semibold transition-all active:scale-95 ${
+                      warpSpeed !== 0
+                        ? "border-[#e8c682] bg-[#e8c682] text-[#050811]"
+                        : "border-white/[0.14] bg-white/[0.07] text-white hover:bg-white/[0.12]"
+                    }`}
+                  >
+                    {warpSpeed !== 0 ? <SkyRasterIcon name="pause" /> : <SkyRasterIcon name="play" />}
+                    <span>
+                      {warpSpeed === 0 ? "Play" : warpSpeed === 1 ? "10m/s" : warpSpeed === 6 ? "1h/s" : "6h/s"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimeOffsetMinutes((p) => p + 60)}
+                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-white/[0.1] bg-white/[0.04] py-2.5 text-slate-200 transition-colors hover:bg-white/[0.09] active:scale-95"
+                  >
+                    <SkyRasterIcon name="forward" />
+                    <span>+1h</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleJumpTonight}
+                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-[#e8c682]/28 bg-[#e8c682]/[0.08] py-2.5 text-[#f6e4bc] transition-colors hover:bg-[#e8c682]/16 active:scale-95"
+                  >
+                    <SkyRasterIcon name="moon" />
+                    <span>21:00</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimeOffsetMinutes(0);
+                      setWarpSpeed(0);
+                    }}
+                    className={`flex cursor-pointer flex-col items-center justify-center min-h-11 gap-1 border py-2 transition-colors active:scale-95 ${
+                      isLive
+                        ? "border-emerald-400/42 bg-emerald-400/15 text-emerald-200"
+                        : "border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.09]"
+                    }`}
+                  >
+                    <SkyRasterIcon name="live" />
+                    <span>Live</span>
+                  </button>
+                </div>
+              </div>
+            </section>
           )}
 
-          {/* Prestige Chamfered Aerospace HUD Command Dock */}
-          <div
-            className={`pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-safe pb-safe transition-opacity duration-300 ${
-              viewMode ? "opacity-0" : "opacity-100"
-            }`}
-          >
-            <div
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              className={viewMode ? "pointer-events-none" : "pointer-events-auto"}
+          <nav aria-label="Sky map controls" className={`${mobileStyles.dock} ${isPortraitDeck ? mobileStyles.dockPortrait : ""}`}>
+            <button
+              ref={mobileMenuButtonRef}
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover((panel) => panel ? null : "menu");
+              }}
+              aria-expanded={mobilePopover !== null}
+              aria-controls={mobilePopover ? `sky-controls-${mobilePopover}` : undefined}
+              className={`${mobileStyles.control} ${mobileStyles.menuTrigger}`}
             >
-              <SkyHudFrame chamferPx={12} tone="cyan" accentNotches>
-                <div className="flex items-center gap-0.5 px-2 py-1">
-                  {gyroSupported && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMobilePopover(null);
-                          void handleToggleGyro();
-                        }}
-                        aria-pressed={gyroEnabled}
-                        className={`relative inline-flex cursor-pointer items-center ${dockBtnLayout} font-medium transition-all active:scale-95 ${
-                          gyroEnabled
-                            ? "bg-emerald-400/16 text-emerald-100"
-                            : "text-white/90 hover:bg-sky-400/10"
-                        }`}
-                      >
-                        <GyroAstrolabeIcon className={`h-4.5 w-4.5 ${gyroEnabled ? "text-emerald-300" : "text-sky-300"}`} />
-                        <span className="tracking-wide drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
-                          {gyroEnabled ? "Gyro ON" : "Gyro"}
-                        </span>
-                        {gyroEnabled && (
-                          <span className="absolute bottom-0.5 left-1/2 h-[2px] w-6 -translate-x-1/2 bg-emerald-400" />
-                        )}
-                      </button>
-                      <span className="h-4 w-px bg-sky-200/18" />
-                    </>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setMobilePopover((p) => (p === "layers" ? null : "layers"));
-                    }}
-                    aria-pressed={mobilePopover === "layers"}
-                    className={`relative inline-flex cursor-pointer items-center ${dockBtnLayout} font-medium transition-all active:scale-95 ${
-                      mobilePopover === "layers"
-                        ? "bg-sky-400/16 text-sky-50"
-                        : "text-white/90 hover:bg-sky-400/10"
-                    }`}
-                  >
-                    <SkyLayersOpticsIcon className="h-4.5 w-4.5 text-sky-300" />
-                    <span className="tracking-wide drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">Layers</span>
-                    {mobilePopover === "layers" && (
-                      <span className="absolute bottom-0.5 left-1/2 h-[2px] w-6 -translate-x-1/2 bg-sky-400" />
-                    )}
-                  </button>
-
-                  <span className="h-4 w-px bg-sky-200/18" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setMobilePopover(null);
-                      setIsObservingModalOpen(true);
-                    }}
-                    className={`inline-flex cursor-pointer items-center ${dockBtnLayout} font-medium text-white/90 transition-all hover:bg-sky-400/10 active:scale-95`}
-                  >
-                    <LiveMoonPhaseIcon
-                      phaseDeg={topoMoon.phaseDeg ?? 120}
-                      className="h-4.5 w-4.5 text-sky-200"
-                    />
-                    <span className="tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
-                      {Math.round((topoMoon.illuminationFraction ?? 0.5) * 100)}%
-                    </span>
-                  </button>
-
-                  <span className="h-4 w-px bg-sky-200/18" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setMobilePopover((p) => (p === "time" ? null : "time"));
-                    }}
-                    aria-pressed={mobilePopover === "time"}
-                    className={`relative inline-flex cursor-pointer items-center ${dockBtnLayout} font-medium transition-all active:scale-95 ${
-                      mobilePopover === "time" || !isLive
-                        ? "bg-sky-400/16 text-sky-50"
-                        : "text-white/90 hover:bg-sky-400/10"
-                    }`}
-                  >
-                    <CelestialChronoIcon className="h-4.5 w-4.5 text-sky-300" />
-                    <span className="tracking-wide drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
-                      {warpSpeed !== 0 ? "Warp" : isLive ? "Time" : "Sim"}
-                    </span>
-                    {(mobilePopover === "time" || !isLive) && (
-                      <span className="absolute bottom-0.5 left-1/2 h-[2px] w-6 -translate-x-1/2 bg-sky-400" />
-                    )}
-                  </button>
-
-                  <span className="h-4 w-px bg-sky-200/18" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void triggerLightHaptic();
-                      setMobilePopover(null);
-                      setSelectedTarget(null);
-                      setViewMode(true);
-                    }}
-                    aria-pressed={viewMode}
-                    aria-label="Immersive Clean Sky View Mode (Hide All Controls)"
-                    title="View Mode (Hide All UI)"
-                    className={`inline-flex ${isPortraitDeck ? "h-12" : "h-11"} w-11 cursor-pointer items-center justify-center text-sky-300 transition-all hover:bg-sky-400/12 active:scale-90`}
-                  >
-                    <EyeOff className="h-4.5 w-4.5" />
-                  </button>
-                </div>
-              </SkyHudFrame>
-            </div>
-          </div>
+              <SkyRasterIcon name="menu" />
+              <span>Menu</span>
+              {gyroEnabled && <span className={mobileStyles.status} data-live={gyroStatus !== "no_signal"} title="Gyroscope active" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover(null);
+                setIsSearchOpen(true);
+              }}
+              title="Search Constellations, Stars, Planets, Deep Sky"
+              className={`${mobileStyles.control} ${mobileStyles.searchTrigger}`}
+            >
+              <SkyRasterIcon name="search" />
+              <span>Search</span>
+            </button>
+            {(!isPortraitDeck || !mobilePopover) && (
+              <div className={`${mobileStyles.coordinates} ${isPortraitDeck ? mobileStyles.coordinatesPortrait : ""}`}>
+                <span title="Azimuth"><SkyRasterIcon name="bearing" />{formatCompassHeading(hudTelemetry.az, hudTelemetry.alt).azText}</span>
+                <span title="Elevation"><SkyRasterIcon name="altitude" />{formatElevationShort(hudTelemetry.alt)}</span>
+              </div>
+            )}
+            {isPortraitDeck ? (
+              <div className={mobileStyles.zoomPortrait}>
+                {renderMobileZoom("in")}
+                {renderMobileZoom("out")}
+              </div>
+            ) : (
+              <>
+                {renderMobileZoom("out")}
+                {renderMobileZoom("in")}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                setMobilePopover(null);
+                setSelectedTarget(null);
+                setViewMode(true);
+                if (!hasUsedImmersiveMode) {
+                  setHasUsedImmersiveMode(true);
+                  setShowRestoreHint(true);
+                }
+              }}
+              aria-label="Hide controls"
+              title="Hide controls"
+              className={`${mobileStyles.control} ${mobileStyles.dockEnd}`}
+            >
+              <SkyRasterIcon name="hide" />
+            </button>
+          </nav>
         </>
+        )
       ) : (
         <div
           className={`pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-safe pb-safe transition-opacity duration-300 ${
@@ -5384,30 +6019,51 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       )}
 
       {/* ── Immersive Clean Sky View Mode Restore Button (Sole Control Visible) ── */}
-      {viewMode && (
+      {viewMode && (isCompactMobileDeck ? (
+        <>
+          {showRestoreHint && (
+            <p role="status" className={mobileStyles.restoreHint}>Tap the sky to show controls</p>
+          )}
+          <button
+            ref={mobileRestoreButtonRef}
+            type="button"
+            onClick={() => {
+              void triggerLightHaptic();
+              setShowRestoreHint(false);
+              setViewMode(false);
+            }}
+            aria-label="Show controls"
+            title="Show controls"
+            className={`${mobileStyles.restore} ${mobileStyles.control}`}
+          >
+            <SkyRasterIcon name="show" />
+          </button>
+        </>
+      ) : (
         <div className="pointer-events-none fixed right-4 bottom-4 z-40 pr-safe pb-safe sm:right-6 sm:bottom-6">
           <div className="pointer-events-auto">
-            <SkyHudFrame chamferPx={8} tone="cyan">
-              <button
-                type="button"
-                onClick={() => {
-                  void triggerLightHaptic();
-                  setViewMode(false);
-                }}
-                aria-label="Show Sky Map Controls"
-                title="Show Controls"
-                className="flex h-11 w-11 cursor-pointer items-center justify-center text-sky-200 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
-              >
-                <Eye className="h-5 w-5" />
-              </button>
-            </SkyHudFrame>
+              <SkyHudFrame chamferPx={8} tone="cyan">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    setViewMode(false);
+                  }}
+                  aria-label="Show Sky Map Controls"
+                  title="Show Controls"
+                  className="flex h-11 w-11 cursor-pointer items-center justify-center text-sky-200 transition-colors hover:bg-sky-400/14 hover:text-white active:scale-90"
+                >
+                  <Eye className="h-5 w-5" />
+                </button>
+              </SkyHudFrame>
           </div>
         </div>
-      )}
+      ))}
 
       {/* ── 3. Telemetry Inspector Drawer (Right) ─────────────────────────── */}
       {!viewMode && (
       <SkyTelemetryPanel
+        prestigeMobile={isPrestigeMobile}
         target={liveSelectedTarget}
         location={location}
         observationDate={observationDate}
@@ -5621,6 +6277,25 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         diagnosticsRef={gyroDiagnosticsRef}
         visibleTargets={calibrationTargets}
       />
+
+      {/* Conditional WebXR Enter VR trigger — ONLY shown on WebXR-capable headsets (e.g. Meta Quest Browser) */}
+      {isVrSupported && !isInVr && !viewMode && (
+        <div className="pointer-events-auto fixed bottom-18 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-20">
+          <button
+            type="button"
+            onClick={() => void handleEnterVr()}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e8c682]/60 bg-[#040915]/88 px-5 py-2.5 font-mono text-xs font-semibold tracking-[0.18em] text-[#f6e4bc] uppercase shadow-[0_14px_36px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(232,198,130,0.3)] backdrop-blur-xl transition-all hover:bg-[#e8c682]/22 active:scale-95"
+          >
+            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+            <span>Enter VR</span>
+          </button>
+          {vrError && (
+            <span className="rounded-full bg-black/80 px-3 py-1 font-mono text-[10px] text-amber-200">
+              {vrError}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

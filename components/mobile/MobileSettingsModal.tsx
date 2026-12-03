@@ -20,6 +20,7 @@ import {
   ChronoPlayIcon,
   CommanderCrestIcon,
   DownlinkBeamIcon,
+  EpochResetIcon,
   GyroImpulseIcon,
   MissionPatchIcon,
   ObservatoryBeaconIcon,
@@ -61,6 +62,7 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   onReplayTitleScreen?: () => void;
+  onAssetsChanged?: () => void;
 }
 
 const DATA_SOURCES = [
@@ -156,24 +158,31 @@ export default function MobileSettingsModal({
   isOpen,
   onClose,
   onReplayTitleScreen,
+  onAssetsChanged,
 }: Props) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("audio");
   const [settings, setSettings] = useState<BumantaraSettings>(() => getBumantaraSettings());
   const [assetStatus, setAssetStatus] = useState<AssetCheckResult | null>(null);
   const [isClearingAssets, setIsClearingAssets] = useState(false);
+  const [isResettingApp, setIsResettingApp] = useState(false);
+  const [confirmResetApp, setConfirmResetApp] = useState(false);
   const [isDownloadingAssets, setIsDownloadingAssets] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<AssetDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const handleInlineDownload = async () => {
     if (isDownloadingAssets) return;
+    setConfirmResetApp(false);
     setIsDownloadingAssets(true);
     setDownloadError(null);
     try {
       const res = await downloadCelestialAssets((p) => setDownloadProgress(p));
       const refreshed = await checkCelestialAssets();
       setAssetStatus(refreshed);
-      if (!res.isComplete && res.failedCount > 0) {
+      onAssetsChanged?.();
+      if (refreshed.isComplete && res.failedCount === 0) {
+        window.dispatchEvent(new Event("bumantara:assets-ready"));
+      } else if (!res.isComplete && res.failedCount > 0) {
         setDownloadError(`${res.failedCount} files failed — check internet and tap Download again.`);
       }
     } catch {
@@ -181,6 +190,33 @@ export default function MobileSettingsModal({
     } finally {
       setIsDownloadingAssets(false);
       setDownloadProgress(null);
+    }
+  };
+
+  const handleResetApp = async () => {
+    if (isResettingApp || isDownloadingAssets) return;
+    setIsResettingApp(true);
+    setDownloadError(null);
+    try {
+      await clearCelestialAssets();
+      try {
+        const lsKeys: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const k = window.localStorage.key(i);
+          if (k && (k.startsWith("bumantara") || k.startsWith("cakrapala"))) {
+            lsKeys.push(k);
+          }
+        }
+        lsKeys.forEach((k) => window.localStorage.removeItem(k));
+        window.sessionStorage.clear();
+      } catch {
+        // Ignore storage errors
+      }
+      window.location.replace("/");
+    } catch {
+      setIsResettingApp(false);
+      setConfirmResetApp(false);
+      setDownloadError("Unable to reset app storage — please try again.");
     }
   };
 
@@ -192,7 +228,10 @@ export default function MobileSettingsModal({
     if (!isOpen) return;
     let active = true;
     void checkCelestialAssets().then((res) => {
-      if (active) setAssetStatus(res);
+      if (active) {
+        setConfirmResetApp(false);
+        setAssetStatus(res);
+      }
     });
     return () => {
       active = false;
@@ -505,11 +544,11 @@ export default function MobileSettingsModal({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {!assetStatus.isComplete && (
                             <button
                               type="button"
-                              disabled={isDownloadingAssets}
+                              disabled={isDownloadingAssets || isResettingApp}
                               onClick={() => void handleInlineDownload()}
                               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-400/20 px-3 font-mono text-[10px] font-semibold text-emerald-100 active:scale-95 disabled:opacity-50"
                             >
@@ -517,23 +556,63 @@ export default function MobileSettingsModal({
                               <span>{isDownloadingAssets ? "Syncing…" : "Download"}</span>
                             </button>
                           )}
-                          {assetStatus.installedBytes > 0 && !isDownloadingAssets && (
+                          {assetStatus.installedBytes > 0 && !isDownloadingAssets && !confirmResetApp && (
                             <button
                               type="button"
-                              disabled={isClearingAssets}
+                              disabled={isClearingAssets || isResettingApp}
                               onClick={async () => {
                                 setIsClearingAssets(true);
                                 setDownloadError(null);
                                 await clearCelestialAssets();
+                                try {
+                                  window.sessionStorage.removeItem("bumantara_title_entered_v1");
+                                } catch {
+                                  // Ignore storage errors
+                                }
                                 const refreshed = await checkCelestialAssets();
                                 setAssetStatus(refreshed);
+                                onAssetsChanged?.();
                                 setIsClearingAssets(false);
                               }}
                               className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/12 px-2.5 font-mono text-[10px] text-rose-200 active:scale-95 disabled:opacity-40"
                             >
                               <PurgeCoreIcon className="h-3.5 w-3.5" />
-                              <span>Clear</span>
+                              <span>{isClearingAssets ? "Clearing…" : "Clear"}</span>
                             </button>
+                          )}
+                          {assetStatus.isComplete && !isDownloadingAssets && !confirmResetApp && (
+                            <button
+                              type="button"
+                              disabled={isClearingAssets || isResettingApp}
+                              onClick={() => {
+                                void triggerLightHaptic();
+                                setConfirmResetApp(true);
+                              }}
+                              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[#e8c682]/38 bg-[#e8c682]/14 px-2.5 font-mono text-[10px] font-semibold text-[#f6e4bc] active:scale-95 disabled:opacity-40"
+                            >
+                              <EpochResetIcon className="h-3.5 w-3.5" />
+                              <span>Reset App</span>
+                            </button>
+                          )}
+                          {confirmResetApp && !isDownloadingAssets && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isResettingApp}
+                                onClick={() => void handleResetApp()}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-rose-400/55 bg-rose-500/24 px-2.5 font-mono text-[10px] font-semibold text-rose-100 active:scale-95 disabled:opacity-50"
+                              >
+                                <span>{isResettingApp ? "Resetting…" : "Confirm Reset"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isResettingApp}
+                                onClick={() => setConfirmResetApp(false)}
+                                className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-white/15 bg-white/[0.06] px-2.5 font-mono text-[10px] text-slate-200 active:scale-95"
+                              >
+                                Cancel
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -551,9 +630,15 @@ export default function MobileSettingsModal({
                       </div>
 
                       <p className="text-[10.5px] leading-relaxed text-slate-400">
-                        Includes <strong className="text-slate-200">8K Milky Way Panorama</strong>,{" "}
-                        <strong className="text-slate-200">88 Constellation Artworks</strong>, and{" "}
-                        <strong className="text-slate-200">HD 3D Planet &amp; Moon Surfaces</strong>.
+                        Includes <strong className="text-slate-200">8K Milky Way &amp; Earth</strong>,{" "}
+                        <strong className="text-slate-200">8K Mars, Mercury &amp; Moon</strong>,{" "}
+                        <strong className="text-slate-200">4K Sun &amp; Planets</strong>, and{" "}
+                        <strong className="text-slate-200">88 Constellation Artworks &amp; Moons</strong>.
+                        {confirmResetApp && (
+                          <span className="mt-1 block text-rose-200">
+                            Reset App clears all downloaded packs, saved location, and preferences, then restarts Bumantara from initial setup.
+                          </span>
+                        )}
                       </p>
 
                       {downloadError && (

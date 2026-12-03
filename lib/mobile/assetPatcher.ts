@@ -149,7 +149,11 @@ export async function downloadCelestialAssets(
     try {
       handle = await AssetPack.addListener("assetProgress", (raw) => {
         const total = Math.max(1, raw.totalBytes);
-        const pct = Math.max(0, Math.min(100, Math.round((raw.downloadedBytes / total) * 100)));
+        const rawPct = Math.round((raw.downloadedBytes / total) * 100);
+        const allFilesDone = raw.totalFiles > 0 && raw.completedFiles >= raw.totalFiles;
+        const pct = allFilesDone
+          ? 100
+          : Math.max(0, Math.min(99, rawPct));
         onProgress({
           ...raw,
           percent: pct,

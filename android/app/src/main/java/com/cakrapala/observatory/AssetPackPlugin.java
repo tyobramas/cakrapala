@@ -130,10 +130,7 @@ public class AssetPackPlugin extends Plugin {
 
     private boolean isAssetInstalled(Context ctx, AssetEntry entry) {
         File f = resolveLocalAsset(ctx, entry.path);
-        if (f == null) return false;
-        // Accept exact size or non-empty file if expected size is 0
-        if (entry.bytes <= 0L) return f.length() > 0L;
-        return Math.abs(f.length() - entry.bytes) <= 256L || f.length() > 0L;
+        return f != null && f.isFile() && f.length() > 0L;
     }
 
     @PluginMethod
@@ -143,20 +140,23 @@ public class AssetPackPlugin extends Plugin {
         Context ctx = getContext();
 
         coordinatorExecutor.execute(() -> {
-            long totalBytes = 0L;
             long installedBytes = 0L;
+            long missingBytes = 0L;
             int installedFiles = 0;
             int missingFiles = 0;
 
             for (AssetEntry e : entries) {
-                totalBytes += e.bytes;
-                if (isAssetInstalled(ctx, e)) {
+                File local = resolveLocalAsset(ctx, e.path);
+                if (local != null && local.isFile() && local.length() > 0L) {
                     installedFiles++;
-                    installedBytes += e.bytes;
+                    installedBytes += local.length();
                 } else {
                     missingFiles++;
+                    missingBytes += e.bytes;
                 }
             }
+
+            long totalBytes = installedBytes + missingBytes;
 
             JSObject res = new JSObject();
             res.put("totalFiles", entries.size());
@@ -164,7 +164,7 @@ public class AssetPackPlugin extends Plugin {
             res.put("missingFiles", missingFiles);
             res.put("totalBytes", totalBytes);
             res.put("installedBytes", installedBytes);
-            res.put("missingBytes", Math.max(0L, totalBytes - installedBytes));
+            res.put("missingBytes", missingBytes);
             res.put("isComplete", missingFiles == 0);
             call.resolve(res);
         });
@@ -185,29 +185,30 @@ public class AssetPackPlugin extends Plugin {
         Context ctx = getContext();
 
         coordinatorExecutor.execute(() -> {
-            long totalBytes = 0L;
             long alreadyInstalledBytes = 0L;
+            long pendingExpectedBytes = 0L;
             int alreadyInstalledFiles = 0;
             List<AssetEntry> pending = new ArrayList<>();
 
             for (AssetEntry e : entries) {
-                totalBytes += e.bytes;
-                if (isAssetInstalled(ctx, e)) {
+                File local = resolveLocalAsset(ctx, e.path);
+                if (local != null && local.isFile() && local.length() > 0L) {
                     alreadyInstalledFiles++;
-                    alreadyInstalledBytes += e.bytes;
+                    alreadyInstalledBytes += local.length();
                 } else {
                     pending.add(e);
+                    pendingExpectedBytes += e.bytes;
                 }
             }
 
-            final long finalTotalBytes = Math.max(1L, totalBytes);
+            final long initialTotalBytes = Math.max(1L, alreadyInstalledBytes + pendingExpectedBytes);
             final int finalTotalFiles = entries.size();
 
             if (pending.isEmpty()) {
                 JSObject done = new JSObject();
                 done.put("isComplete", true);
-                done.put("downloadedBytes", totalBytes);
-                done.put("totalBytes", totalBytes);
+                done.put("downloadedBytes", alreadyInstalledBytes);
+                done.put("totalBytes", alreadyInstalledBytes);
                 done.put("completedFiles", finalTotalFiles);
                 done.put("totalFiles", finalTotalFiles);
                 done.put("failedCount", 0);
@@ -215,6 +216,9 @@ public class AssetPackPlugin extends Plugin {
                 return;
             }
 
+            // Reconcile totalBytes live against each file's real HTTP Content-Length / transferred size
+            // so progress is 100% mathematically exact to wire bytes and reaches 100% only on the final byte.
+            final AtomicLong dynamicTotalBytes = new AtomicLong(initialTotalBytes);
             final AtomicLong downloadedBytes = new AtomicLong(alreadyInstalledBytes);
             final AtomicInteger completedFiles = new AtomicInteger(alreadyInstalledFiles);
             final AtomicInteger failedCount = new AtomicInteger(0);
@@ -224,7 +228,7 @@ public class AssetPackPlugin extends Plugin {
             // Emit initial progress snapshot
             emitProgress(
                 downloadedBytes.get(),
-                finalTotalBytes,
+                Math.max(1L, dynamicTotalBytes.get()),
                 completedFiles.get(),
                 finalTotalFiles,
                 pending.get(0).category
@@ -245,7 +249,7 @@ public class AssetPackPlugin extends Plugin {
                         baseUrl,
                         entry,
                         downloadedBytes,
-                        finalTotalBytes,
+                        dynamicTotalBytes,
                         completedFiles,
                         finalTotalFiles,
                         lastEmitMs
@@ -253,9 +257,10 @@ public class AssetPackPlugin extends Plugin {
                     if (ok) {
                         consecutiveFailures.set(0);
                         int doneCount = completedFiles.incrementAndGet();
+                        long curTotal = Math.max(1L, dynamicTotalBytes.get());
                         emitProgress(
-                            Math.min(finalTotalBytes, downloadedBytes.get()),
-                            finalTotalBytes,
+                            Math.min(curTotal, downloadedBytes.get()),
+                            curTotal,
                             doneCount,
                             finalTotalFiles,
                             entry.category
@@ -284,10 +289,25 @@ public class AssetPackPlugin extends Plugin {
             }
 
             int failed = failedCount.get();
+            long finalRealTotal = Math.max(1L, dynamicTotalBytes.get());
+            long finalRealDownloaded = failed == 0
+                ? finalRealTotal
+                : Math.min(finalRealTotal, downloadedBytes.get());
+
+            if (failed == 0) {
+                emitProgress(
+                    finalRealTotal,
+                    finalRealTotal,
+                    finalTotalFiles,
+                    finalTotalFiles,
+                    "Verified 100%"
+                );
+            }
+
             JSObject result = new JSObject();
             result.put("isComplete", failed == 0);
-            result.put("downloadedBytes", Math.min(totalBytes, downloadedBytes.get()));
-            result.put("totalBytes", totalBytes);
+            result.put("downloadedBytes", finalRealDownloaded);
+            result.put("totalBytes", finalRealTotal);
             result.put("completedFiles", completedFiles.get());
             result.put("totalFiles", finalTotalFiles);
             result.put("failedCount", failed);
@@ -300,7 +320,7 @@ public class AssetPackPlugin extends Plugin {
         String baseUrl,
         AssetEntry entry,
         AtomicLong downloadedBytes,
-        long totalBytes,
+        AtomicLong dynamicTotalBytes,
         AtomicInteger completedFiles,
         int totalFiles,
         AtomicLong lastEmitMs
@@ -312,6 +332,7 @@ public class AssetPackPlugin extends Plugin {
             HttpURLConnection conn = null;
             File tmpFile = null;
             long bytesThisAttempt = 0L;
+            long totalDeltaApplied = 0L;
             try {
                 File target = targetFileForPath(ctx, normalizedPath);
                 File parent = target.getParentFile();
@@ -334,6 +355,12 @@ public class AssetPackPlugin extends Plugin {
                     throw new IOException("HTTP " + status);
                 }
 
+                long expectedContentLength = conn.getContentLengthLong();
+                if (expectedContentLength > 0L && expectedContentLength != entry.bytes) {
+                    totalDeltaApplied = expectedContentLength - entry.bytes;
+                    dynamicTotalBytes.addAndGet(totalDeltaApplied);
+                }
+
                 try (
                     InputStream in = new BufferedInputStream(conn.getInputStream(), 16 * 1024);
                     FileOutputStream out = new FileOutputStream(tmpFile)
@@ -343,13 +370,14 @@ public class AssetPackPlugin extends Plugin {
                     while ((read = in.read(buf)) != -1) {
                         out.write(buf, 0, read);
                         bytesThisAttempt += read;
-                        long curTotal = downloadedBytes.addAndGet(read);
+                        long curDownloaded = downloadedBytes.addAndGet(read);
                         long now = System.currentTimeMillis();
                         long prev = lastEmitMs.get();
                         if (now - prev >= 90 && lastEmitMs.compareAndSet(prev, now)) {
+                            long curTotal = Math.max(curDownloaded, dynamicTotalBytes.get());
                             emitProgress(
-                                Math.min(totalBytes, curTotal),
-                                totalBytes,
+                                Math.min(curTotal, curDownloaded),
+                                curTotal,
                                 completedFiles.get(),
                                 totalFiles,
                                 entry.category
@@ -359,8 +387,20 @@ public class AssetPackPlugin extends Plugin {
                     out.flush();
                 }
 
-                if (tmpFile.length() == 0L) {
-                    throw new IOException("Empty response body");
+                if (
+                    tmpFile.length() == 0L ||
+                    (expectedContentLength > 0L && bytesThisAttempt < expectedContentLength)
+                ) {
+                    throw new IOException(
+                        "Incomplete download (" + bytesThisAttempt + "/" + expectedContentLength + " B)"
+                    );
+                }
+
+                // Reconcile chunked transfers (where Content-Length header was absent)
+                long finalFileDelta = bytesThisAttempt - (entry.bytes + totalDeltaApplied);
+                if (finalFileDelta != 0L) {
+                    totalDeltaApplied += finalFileDelta;
+                    dynamicTotalBytes.addAndGet(finalFileDelta);
                 }
 
                 if (target.exists()) {
@@ -372,9 +412,12 @@ public class AssetPackPlugin extends Plugin {
                 }
                 return true;
             } catch (Exception e) {
-                // Roll back partial byte count from failed attempt
+                // Roll back partial byte count & total delta from failed attempt
                 if (bytesThisAttempt > 0) {
                     downloadedBytes.addAndGet(-bytesThisAttempt);
+                }
+                if (totalDeltaApplied != 0L) {
+                    dynamicTotalBytes.addAndGet(-totalDeltaApplied);
                 }
                 if (tmpFile != null && tmpFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
