@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { ArrowLeft, ChevronRight, Download } from "lucide-react";
+import { ArrowLeft, Bookmark, ChevronRight, Download, Smartphone, X } from "lucide-react";
 import { useWebXrAvailability } from "@/lib/vr/webxr";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
 import {
@@ -20,6 +20,8 @@ export default function VrHubClient() {
   const { availability, isSupported, headsetLabel } = useWebXrAvailability();
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalledPwa, setIsInstalledPwa] = useState(false);
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [urlCopied, setUrlCopied] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || isCapacitorNative()) return;
@@ -53,12 +55,26 @@ export default function VrHubClient() {
   }, []);
 
   const handleInstallPwa = async () => {
-    if (!installPrompt) return;
+    if (!installPrompt) {
+      setShowInstallGuide(true);
+      return;
+    }
     await installPrompt.prompt();
     const choice = await installPrompt.userChoice;
     if (choice.outcome === "accepted") {
       setIsInstalledPwa(true);
       setInstallPrompt(null);
+    }
+  };
+
+  const handleCopyVrUrl = async () => {
+    if (typeof window === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setUrlCopied(true);
+      window.setTimeout(() => setUrlCopied(false), 2200);
+    } catch {
+      // Clipboard may be restricted on some headset browsers
     }
   };
 
@@ -102,16 +118,16 @@ export default function VrHubClient() {
             </div>
           </div>
 
-          {/* Right cluster: Real PWA Install Trigger + Truthful WebXR Detection Pill */}
+          {/* Right cluster: Always-accessible Install / Quest Guide Trigger + Truthful WebXR Pill */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {installPrompt && !isInstalledPwa && (
+            {!isInstalledPwa && (
               <button
                 type="button"
                 onClick={() => void handleInstallPwa()}
                 className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e8c682]/60 bg-[#e8c682]/18 px-4 py-1.5 font-mono text-[11px] font-semibold tracking-[0.12em] text-[#f6e4bc] uppercase shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition-colors hover:bg-[#e8c682]/28 active:scale-95"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>Install App</span>
+                <span>{installPrompt ? "Install App" : "Install on Quest"}</span>
               </button>
             )}
             <div
@@ -258,7 +274,13 @@ export default function VrHubClient() {
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
                 Trigger / Pinch
               </span>
-              <span className="text-slate-300">Select UI &amp; Inspect Objects</span>
+              <span className="text-slate-300">Tap Planet Info · Drag to Spin/Orbit</span>
+            </div>
+            <div>
+              <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
+                Zoom / Telescope
+              </span>
+              <span className="text-slate-300">−/+ Zoom Pill · Right Stick · 2-Hand Pinch</span>
             </div>
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
@@ -268,19 +290,97 @@ export default function VrHubClient() {
             </div>
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
-                Right Thumbstick
+                Minimize / Grip
               </span>
-              <span className="text-slate-300">Elevation &amp; Turn (Solar)</span>
-            </div>
-            <div>
-              <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
-                Grip / B / Y
-              </span>
-              <span className="text-slate-300">Recenter or Toggle 3D Deck</span>
+              <span className="text-slate-300">Collapse Deck to Floating Pill</span>
             </div>
           </div>
         </footer>
       </div>
+
+      {/* Honest Meta Quest / Browser Install Guide Modal (when browser disables beforeinstallprompt) */}
+      {showInstallGuide && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Install Bumantara VR on Meta Quest"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+          onClick={() => setShowInstallGuide(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-[#e8c682]/40 bg-[#050b16] p-6 text-slate-100 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="font-mono text-[10px] tracking-[0.2em] text-[#e8c682] uppercase">
+                  Meta Quest Browser Notice
+                </p>
+                <h3 className="mt-1 font-[family-name:var(--font-orbitron)] text-lg tracking-[0.12em] text-white uppercase">
+                  Install Bumantara VR
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.05] text-slate-300 hover:border-[#e8c682]/50 hover:text-white"
+                aria-label="Close install guide"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-300">
+              Meta Quest Browser does not expose the browser&apos;s automatic web install prompt (
+              <code className="text-[#f6e4bc]">beforeinstallprompt</code>). You can launch Bumantara VR
+              in one tap using either option below:
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div className="rounded-xl border border-[#e8c682]/25 bg-[#e8c682]/[0.06] p-3.5">
+                <div className="flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#f6e4bc] uppercase">
+                  <Bookmark className="h-3.5 w-3.5" />
+                  <span>Option 1 · Instant Pin in Quest Browser</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  Tap the <strong>★ Star (Bookmark)</strong> icon on the right side of the Meta Quest
+                  Browser address bar to save <strong>Bumantara VR</strong> to your Quest Browser Home
+                  shortcuts.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/12 bg-white/[0.03] p-3.5">
+                <div className="flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.1em] text-sky-200 uppercase">
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Option 2 · Standalone App Library Icon (Quest APK)</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  To appear as an app icon directly inside Meta Quest&apos;s <strong>App Library</strong>{" "}
+                  (without opening the browser first), install the Bumantara Quest TWA/PWA{" "}
+                  <code className="text-sky-200">.apk</code> via Meta Quest Developer Hub or SideQuest.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyVrUrl()}
+                className="cursor-pointer rounded-xl border border-white/15 bg-white/[0.05] px-3.5 py-2 font-mono text-[11px] tracking-[0.08em] text-slate-200 uppercase hover:border-[#e8c682]/45"
+              >
+                {urlCopied ? "URL Copied ✓" : "Copy /vr URL"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
+                className="cursor-pointer rounded-xl border border-[#e8c682]/55 bg-[#e8c682]/20 px-4 py-2 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#f6e4bc] uppercase hover:bg-[#e8c682]/30"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

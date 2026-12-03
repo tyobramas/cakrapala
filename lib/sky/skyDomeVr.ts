@@ -118,15 +118,19 @@ const PANEL_CANVAS_H = 680;
 const PANEL_WORLD_W = 1.56;
 const PANEL_WORLD_H = 0.70;
 
-const MINI_CANVAS_W = 520;
+const MINI_CANVAS_W = 820;
 const MINI_CANVAS_H = 148;
-const MINI_WORLD_W = 0.44;
+const MINI_WORLD_W = 0.68;
 const MINI_WORLD_H = 0.125;
 
 const INFO_CANVAS_W = 1040;
 const INFO_CANVAS_H = 820;
 const INFO_WORLD_W = 1.12;
 const INFO_WORLD_H = 0.88;
+
+const SCOPE_RT_SIZE = 768;
+const SCOPE_BASE_FOV = 48;
+const ZOOM_LEVELS = [1, 2, 4, 8, 16, 30] as const;
 
 const DRAG_THRESHOLD_RAD = 3.8 * DEG2RAD;
 
@@ -238,9 +242,11 @@ export function createSkyDomeVrController(
   let presenting = false;
   let panelMinimized = false;
   let handDragEnabled = true;
+  let zoomIndex = 0;
+  let lastStickZoomMs = 0;
   let hoveredButtonId: string | null = null;
   let hoveredInfoButtonId: string | null = null;
-  let hoveredMiniPill = false;
+  let hoveredMiniButtonId: string | null = null;
   let hoveredSkyObj: SkyVrPickedObject | null = null;
   let selectedSkyObj: SkyVrPickedObject | null = null;
   let lastGazeAz = 0;
@@ -250,6 +256,7 @@ export function createSkyDomeVrController(
   let panelDirty = true;
   let miniDirty = true;
   let infoDirty = false;
+  let scopeBezelDirty = true;
   let disposed = false;
 
   // Hand/controller drag-to-spin state for the entire 360° sky dome
@@ -550,7 +557,13 @@ export function createSkyDomeVrController(
     infoDirty = false;
   };
 
-  // ── 4. Floating 3D Minimized Restore Pill (`☰ CONTROLS`) ─────────────────
+  // ── 4. Floating 3D Minimized Control & Zoom Pill (`[ − ] [ ☰ CONTROLS ] [ + ]`) ──
+  const MINI_BUTTONS: SpatialButtonRect[] = [
+    { id: "mini:zoom_out", label: "−", u0: 0.02, v0: 0.10, u1: 0.20, v1: 0.90, accent: "neutral" },
+    { id: "mini:expand", label: "☰  CONTROLS", u0: 0.22, v0: 0.10, u1: 0.78, v1: 0.90, accent: "gold" },
+    { id: "mini:zoom_in", label: "+", u0: 0.80, v0: 0.10, u1: 0.98, v1: 0.90, accent: "neutral" },
+  ];
+
   const miniCanvas = document.createElement("canvas");
   miniCanvas.width = MINI_CANVAS_W;
   miniCanvas.height = MINI_CANVAS_H;
@@ -578,26 +591,188 @@ export function createSkyDomeVrController(
     if (!miniCtx) return;
     const w = MINI_CANVAS_W;
     const h = MINI_CANVAS_H;
+    const zFactor = ZOOM_LEVELS[zoomIndex];
     miniCtx.clearRect(0, 0, w, h);
 
+    // Outer pill housing
     miniCtx.beginPath();
-    miniCtx.roundRect(6, 6, w - 12, h - 12, (h - 12) / 2);
-    miniCtx.fillStyle = hoveredMiniPill
-      ? "rgba(62, 48, 24, 0.94)"
-      : "rgba(4, 9, 18, 0.90)";
+    miniCtx.roundRect(4, 4, w - 8, h - 8, (h - 8) / 2);
+    miniCtx.fillStyle = "rgba(4, 9, 18, 0.92)";
     miniCtx.fill();
-    miniCtx.lineWidth = hoveredMiniPill ? 4 : 3;
-    miniCtx.strokeStyle = hoveredMiniPill ? "#f6e4bc" : "rgba(232, 198, 130, 0.58)";
+    miniCtx.lineWidth = 3;
+    miniCtx.strokeStyle = "rgba(232, 198, 130, 0.54)";
     miniCtx.stroke();
 
-    miniCtx.font = "600 34px ui-monospace, SFMono-Regular, Menlo, monospace";
-    miniCtx.textAlign = "center";
-    miniCtx.textBaseline = "middle";
-    miniCtx.fillStyle = "#f6e4bc";
-    miniCtx.fillText("☰  CONTROLS", w / 2, h / 2);
+    for (const btn of MINI_BUTTONS) {
+      const bx = btn.u0 * w;
+      const by = btn.v0 * h;
+      const bw = (btn.u1 - btn.u0) * w;
+      const bh = (btn.v1 - btn.v0) * h;
+      const isHover = hoveredMiniButtonId === btn.id;
+      const label =
+        btn.id === "mini:expand"
+          ? zFactor > 1
+            ? `☰  CONTROLS · ${zFactor}×`
+            : "☰  CONTROLS"
+          : btn.id === "mini:zoom_out"
+            ? "− ZOOM"
+            : "+ ZOOM";
+
+      miniCtx.beginPath();
+      miniCtx.roundRect(bx, by, bw, bh, bh / 2);
+      if (isHover) {
+        miniCtx.fillStyle = "rgba(232, 198, 130, 0.30)";
+        miniCtx.strokeStyle = "#f6e4bc";
+      } else if (btn.id === "mini:expand" && zFactor > 1) {
+        miniCtx.fillStyle = "rgba(232, 198, 130, 0.16)";
+        miniCtx.strokeStyle = "rgba(232, 198, 130, 0.65)";
+      } else {
+        miniCtx.fillStyle = "rgba(15, 23, 42, 0.72)";
+        miniCtx.strokeStyle = "rgba(232, 198, 130, 0.28)";
+      }
+      miniCtx.fill();
+      miniCtx.lineWidth = isHover ? 3 : 2;
+      miniCtx.stroke();
+
+      miniCtx.font =
+        btn.id === "mini:expand"
+          ? "600 30px ui-monospace, SFMono-Regular, Menlo, monospace"
+          : "700 24px ui-monospace, SFMono-Regular, Menlo, monospace";
+      miniCtx.textAlign = "center";
+      miniCtx.textBaseline = "middle";
+      miniCtx.fillStyle = isHover || btn.id === "mini:expand" ? "#f6e4bc" : "#e2e8f0";
+      miniCtx.fillText(label, bx + bw / 2, by + bh / 2);
+    }
 
     miniTexture.needsUpdate = true;
     miniDirty = false;
+  };
+
+  // ── 4B. Real 3D Optical Telescope Zoom Viewport (zero stereo nausea!) ────
+  const scopeRenderTarget = new THREE.WebGLRenderTarget(SCOPE_RT_SIZE, SCOPE_RT_SIZE, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+  });
+  const scopeCamera = new THREE.PerspectiveCamera(SCOPE_BASE_FOV, 1, 0.1, 2200);
+
+  const scopeGroup = new THREE.Group();
+  scopeGroup.name = "sky_vr_optical_telescope";
+  scopeGroup.visible = false;
+  vrRoot.add(scopeGroup);
+
+  const scopeLensGeo = new THREE.CircleGeometry(0.35, 64);
+  const scopeLensMat = new THREE.MeshBasicMaterial({
+    map: scopeRenderTarget.texture,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const scopeLensMesh = new THREE.Mesh(scopeLensGeo, scopeLensMat);
+  scopeLensMesh.renderOrder = 36;
+  scopeGroup.add(scopeLensMesh);
+
+  const scopeBezelCanvas = document.createElement("canvas");
+  scopeBezelCanvas.width = 768;
+  scopeBezelCanvas.height = 768;
+  const scopeBezelCtx = scopeBezelCanvas.getContext("2d");
+  const scopeBezelTex = new THREE.CanvasTexture(scopeBezelCanvas);
+  scopeBezelTex.colorSpace = THREE.SRGBColorSpace;
+  scopeBezelTex.minFilter = THREE.LinearFilter;
+
+  const scopeBezelGeo = new THREE.PlaneGeometry(0.84, 0.84);
+  const scopeBezelMat = new THREE.MeshBasicMaterial({
+    map: scopeBezelTex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const scopeBezelMesh = new THREE.Mesh(scopeBezelGeo, scopeBezelMat);
+  scopeBezelMesh.position.z = 0.004;
+  scopeBezelMesh.renderOrder = 37;
+  scopeGroup.add(scopeBezelMesh);
+
+  const drawScopeBezel = () => {
+    if (!scopeBezelCtx) return;
+    const s = 768;
+    const cx = s / 2;
+    const cy = s / 2;
+    const r = 322;
+    const zFactor = ZOOM_LEVELS[zoomIndex];
+    const fovDeg = SCOPE_BASE_FOV / zFactor;
+
+    scopeBezelCtx.clearRect(0, 0, s, s);
+
+    // Outer smoked obsidian optical rim
+    scopeBezelCtx.beginPath();
+    scopeBezelCtx.arc(cx, cy, r + 14, 0, Math.PI * 2);
+    scopeBezelCtx.lineWidth = 26;
+    scopeBezelCtx.strokeStyle = "rgba(4, 9, 18, 0.86)";
+    scopeBezelCtx.stroke();
+
+    // Brushed Champagne Gold precision ring
+    scopeBezelCtx.beginPath();
+    scopeBezelCtx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+    scopeBezelCtx.lineWidth = 4;
+    scopeBezelCtx.strokeStyle = "rgba(232, 198, 130, 0.88)";
+    scopeBezelCtx.stroke();
+
+    // Subtle inner optical tick marks & open center crosshairs
+    scopeBezelCtx.strokeStyle = "rgba(232, 198, 130, 0.48)";
+    scopeBezelCtx.lineWidth = 2;
+    for (let deg = 0; deg < 360; deg += 30) {
+      const rad = deg * DEG2RAD;
+      const len = deg % 90 === 0 ? 18 : 10;
+      scopeBezelCtx.beginPath();
+      scopeBezelCtx.moveTo(cx + Math.cos(rad) * (r - len), cy + Math.sin(rad) * (r - len));
+      scopeBezelCtx.lineTo(cx + Math.cos(rad) * r, cy + Math.sin(rad) * r);
+      scopeBezelCtx.stroke();
+    }
+    const chGap = 24;
+    const chLen = 58;
+    scopeBezelCtx.beginPath();
+    scopeBezelCtx.moveTo(cx - chLen, cy);
+    scopeBezelCtx.lineTo(cx - chGap, cy);
+    scopeBezelCtx.moveTo(cx + chGap, cy);
+    scopeBezelCtx.lineTo(cx + chLen, cy);
+    scopeBezelCtx.moveTo(cx, cy - chLen);
+    scopeBezelCtx.lineTo(cx, cy - chGap);
+    scopeBezelCtx.moveTo(cx, cy + chGap);
+    scopeBezelCtx.lineTo(cx, cy + chLen);
+    scopeBezelCtx.stroke();
+
+    // Top telemetry pill (`OPTICAL SCOPE · 8× · FOV 6.0°`)
+    const pillW = 390;
+    const pillH = 44;
+    scopeBezelCtx.beginPath();
+    scopeBezelCtx.roundRect(cx - pillW / 2, 14, pillW, pillH, 22);
+    scopeBezelCtx.fillStyle = "rgba(4, 9, 18, 0.92)";
+    scopeBezelCtx.fill();
+    scopeBezelCtx.lineWidth = 2;
+    scopeBezelCtx.strokeStyle = "rgba(232, 198, 130, 0.72)";
+    scopeBezelCtx.stroke();
+
+    scopeBezelCtx.font = "600 20px ui-monospace, SFMono-Regular, Menlo, monospace";
+    scopeBezelCtx.textAlign = "center";
+    scopeBezelCtx.textBaseline = "middle";
+    scopeBezelCtx.fillStyle = "#f6e4bc";
+    scopeBezelCtx.fillText(`OPTICAL SCOPE · ${zFactor}× · FOV ${fovDeg.toFixed(1)}°`, cx, 36);
+
+    scopeBezelTex.needsUpdate = true;
+    scopeBezelDirty = false;
+  };
+
+  const setZoomIndex = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, nextIdx));
+    if (clamped === zoomIndex) return;
+    zoomIndex = clamped;
+    const zFactor = ZOOM_LEVELS[zoomIndex];
+    scopeCamera.fov = SCOPE_BASE_FOV / zFactor;
+    scopeCamera.updateProjectionMatrix();
+    scopeGroup.visible = presenting && zFactor > 1;
+    scopeBezelDirty = true;
+    panelDirty = true;
+    miniDirty = true;
+    if (zFactor > 1) drawScopeBezel();
   };
 
   // ── 5. Floating 3D Spatial Control Deck ───────────────────────────────────
@@ -669,14 +844,45 @@ export function createSkyDomeVrController(
 
   const buildButtonLayout = (): SpatialButtonRect[] => {
     const btns: SpatialButtonRect[] = [];
+    const zFactor = ZOOM_LEVELS[zoomIndex];
 
-    // Header Minimize + Exit VR buttons (top-right)
+    // Header Telescope Zoom Cluster + Minimize + Exit VR (top-right)
+    btns.push({
+      id: "zoom:out",
+      label: "− ZOOM",
+      u0: 0.455,
+      v0: 0.05,
+      u1: 0.535,
+      v1: 0.19,
+      active: false,
+      accent: "neutral",
+    });
+    btns.push({
+      id: "zoom:reset",
+      label: `${zFactor}×`,
+      u0: 0.542,
+      v0: 0.05,
+      u1: 0.596,
+      v1: 0.19,
+      active: zFactor > 1,
+      accent: "gold",
+    });
+    btns.push({
+      id: "zoom:in",
+      label: "+ ZOOM",
+      u0: 0.603,
+      v0: 0.05,
+      u1: 0.683,
+      v1: 0.19,
+      active: zFactor > 1,
+      accent: "gold",
+    });
     btns.push({
       id: "deck:minimize",
       label: "— MINIMIZE",
-      u0: 0.68,
+      u0: 0.695,
       v0: 0.05,
-      u1: 0.825,
+      u1: 0.830,
       v1: 0.19,
       active: false,
       accent: "gold",
@@ -684,7 +890,7 @@ export function createSkyDomeVrController(
     btns.push({
       id: "exit_vr",
       label: "EXIT VR",
-      u0: 0.84,
+      u0: 0.842,
       v0: 0.05,
       u1: 0.965,
       v1: 0.19,
@@ -791,12 +997,12 @@ export function createSkyDomeVrController(
     panelCtx.textBaseline = "alphabetic";
     panelCtx.font = "600 30px ui-monospace, SFMono-Regular, Menlo, monospace";
     panelCtx.fillStyle = "#f6e4bc";
-    panelCtx.fillText(`BUMANTARA SKY VR  ·  ${state.locationName.toUpperCase()}`, 54, 72);
+    panelCtx.fillText(`BUMANTARA SKY VR  ·  ${state.locationName.toUpperCase()}`, 54, 72, 610);
 
     panelCtx.font = "500 22px ui-monospace, SFMono-Regular, Menlo, monospace";
     panelCtx.fillStyle = "#cbd5e1";
     const gazeStr = `AZ ${Math.round(lastGazeAz)}° ${compassBearing(lastGazeAz)}  ·  EL ${lastGazeAlt >= 0 ? "+" : ""}${Math.round(lastGazeAlt)}°`;
-    panelCtx.fillText(`${state.clockLabel}   |   ${gazeStr}`, 54, 114);
+    panelCtx.fillText(`${state.clockLabel}   |   ${gazeStr}`, 54, 114, 610);
 
     const statusText = draggingCtrl
       ? "✦ SPINNING 360° SKY DOME — RELEASE TO LOCK VIEW"
@@ -867,7 +1073,7 @@ export function createSkyDomeVrController(
     panelCtx.font = "500 18px ui-monospace, SFMono-Regular, Menlo, monospace";
     panelCtx.fillStyle = "#94a3b8";
     panelCtx.fillText(
-      "PINCH/TRIGGER + DRAG SKY TO SPIN 360°  ·  TAP OBJECT FOR INFO  ·  GRIP RECENTERS CONSOLE",
+      "PINCH/TRIGGER + DRAG SKY: SPIN 360°  ·  −/+ ZOOM OR STICK UP/DOWN: TELESCOPE  ·  GRIP: RECENTER",
       w / 2,
       h - 46,
     );
@@ -895,6 +1101,18 @@ export function createSkyDomeVrController(
       setConsoleMinimized(true, roomAz);
       return;
     }
+    if (buttonId === "zoom:in") {
+      setZoomIndex(zoomIndex + 1);
+      return;
+    }
+    if (buttonId === "zoom:out") {
+      setZoomIndex(zoomIndex - 1);
+      return;
+    }
+    if (buttonId === "zoom:reset") {
+      setZoomIndex(0);
+      return;
+    }
     if (buttonId === "sky:drag") {
       handDragEnabled = !handDragEnabled;
       panelDirty = true;
@@ -906,6 +1124,7 @@ export function createSkyDomeVrController(
       skyYawVel = 0;
       skyPitchVel = 0;
       applySkyWorldRotation();
+      setZoomIndex(0);
       panelDirty = true;
       return;
     }
@@ -979,10 +1198,11 @@ export function createSkyDomeVrController(
 
     if (panelMinimized && miniPillMesh.visible) {
       const miniHits = raycaster.intersectObject(miniPillMesh, false);
-      if (miniHits.length > 0) {
+      if (miniHits.length > 0 && miniHits[0].uv) {
+        const hitBtn = hitTestSpatialButtons(miniHits[0].uv.x, miniHits[0].uv.y, MINI_BUTTONS);
         return {
           hitSurface: "mini",
-          hitButton: null,
+          hitButton: hitBtn,
           hitPoint: miniHits[0].point.clone(),
           hitQuat: miniPillMesh.quaternion.clone(),
           worldDir: tempDir.clone(),
@@ -1041,7 +1261,15 @@ export function createSkyDomeVrController(
         return;
       }
       if (res.hitSurface === "mini") {
-        pulseHaptics(0.32, 30);
+        pulseHaptics(0.30, 28);
+        if (res.hitButton?.id === "mini:zoom_in") {
+          setZoomIndex(zoomIndex + 1);
+          return;
+        }
+        if (res.hitButton?.id === "mini:zoom_out") {
+          setZoomIndex(zoomIndex - 1);
+          return;
+        }
         const xrCam = renderer.xr.getCamera();
         const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
         setConsoleMinimized(false, skyVec3ToAzAlt(fwd).azDeg);
@@ -1128,9 +1356,11 @@ export function createSkyDomeVrController(
       skyPitchOffset = 0;
       skyYawVel = 0;
       skyPitchVel = 0;
+      zoomIndex = 0;
       applySkyWorldRotation();
       vrRoot.visible = false;
       skyVrLabelsRoot.visible = false;
+      scopeGroup.visible = false;
       infoMesh.visible = false;
       miniPillMesh.visible = false;
       skyReticleMesh.visible = false;
@@ -1147,6 +1377,8 @@ export function createSkyDomeVrController(
     panelMinimized = false;
     skyYawOffset = 0;
     skyPitchOffset = 0;
+    zoomIndex = 0;
+    scopeGroup.visible = false;
     applySkyWorldRotation();
     vrRoot.visible = true;
     skyVrLabelsRoot.visible = true;
@@ -1204,18 +1436,82 @@ export function createSkyDomeVrController(
       applySkyWorldRotation();
     }
 
+    // 1B. Quest Thumbstick Support (Up/Down = Optical Telescope Zoom, Left/Right = Spin Sky)
+    const nowMs = performance.now();
+    if (activeSession) {
+      for (const src of activeSession.inputSources) {
+        const axes = src.gamepad?.axes;
+        if (!axes || axes.length < 4) continue;
+        const stickX = Math.abs(axes[2]) > 0.22 ? axes[2] : 0;
+        const stickY = Math.abs(axes[3]) > 0.35 ? axes[3] : 0;
+        if (stickX !== 0) {
+          skyYawOffset -= stickX * 0.022;
+          applySkyWorldRotation();
+        }
+        if (stickY !== 0 && nowMs - lastStickZoomMs > 300) {
+          lastStickZoomMs = nowMs;
+          pulseHaptics(0.2, 20);
+          setZoomIndex(zoomIndex + (stickY < 0 ? 1 : -1));
+        }
+      }
+    }
+
     // 2. Compute true astronomical gaze Az/Alt in skyWorldGroup's rotated frame
     const xrCam = renderer.xr.getCamera();
+    const eyePos = new THREE.Vector3();
+    xrCam.getWorldPosition(eyePos);
     const roomForward = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
     const skyLocalForward = worldDirToSkyLocalDir(roomForward);
     const gaze = skyVec3ToAzAlt(skyLocalForward);
     lastGazeAz = gaze.azDeg;
     lastGazeAlt = gaze.altDeg;
 
+    // 2B. Real Optical Telescope Offscreen Render Pass (only when zoomed > 1×; zero stereo nausea!)
+    const zFactor = ZOOM_LEVELS[zoomIndex];
+    if (zFactor > 1) {
+      scopeGroup.visible = true;
+      if (scopeBezelDirty) drawScopeBezel();
+
+      // Aim narrow-FOV scope camera along exact headset gaze direction
+      scopeCamera.position.set(0, 0, 0);
+      scopeCamera.quaternion.copy(xrCam.quaternion);
+      scopeCamera.updateMatrixWorld();
+
+      // Position circular optical lens gently in front of gaze, clamped above the lower control deck
+      const roomAzAlt = skyVec3ToAzAlt(roomForward);
+      const lensAlt = Math.max(-6, Math.min(72, roomAzAlt.altDeg));
+      const lensOffset = skyAzAltToVec3(roomAzAlt.azDeg, lensAlt, 1.66);
+      const targetPos = new THREE.Vector3(
+        eyePos.x + lensOffset.x,
+        eyePos.y + lensOffset.y,
+        eyePos.z + lensOffset.z,
+      );
+      if (scopeGroup.position.lengthSq() < 0.01) {
+        scopeGroup.position.copy(targetPos);
+      } else {
+        scopeGroup.position.lerp(targetPos, 0.24);
+      }
+      scopeGroup.lookAt(eyePos);
+
+      // Render skyWorldGroup monoscopically into offscreen telescope texture (hiding VR UI)
+      const prevXrEnabled = renderer.xr.enabled;
+      const prevTarget = renderer.getRenderTarget();
+      renderer.xr.enabled = false;
+      vrRoot.visible = false;
+      renderer.setRenderTarget(scopeRenderTarget);
+      renderer.clear(true, true, false);
+      renderer.render(scene, scopeCamera);
+      renderer.setRenderTarget(prevTarget);
+      vrRoot.visible = true;
+      renderer.xr.enabled = prevXrEnabled;
+    } else {
+      scopeGroup.visible = false;
+    }
+
     // 3. Laser hover checks on Info Window, Mini Pill, and Spatial Deck
     let nextDeckHover: string | null = null;
     let nextInfoHover: string | null = null;
-    let nextMiniHover = false;
+    let nextMiniHover: string | null = null;
     let cursorPt: THREE.Vector3 | null = null;
     let cursorQuat: THREE.Quaternion | null = null;
     let activeSkyWorldDir: THREE.Vector3 | null = null;
@@ -1229,8 +1525,8 @@ export function createSkyDomeVrController(
           nextInfoHover = res.hitButton.id;
           break;
         }
-        if (res.hitSurface === "mini") {
-          nextMiniHover = true;
+        if (res.hitSurface === "mini" && res.hitButton) {
+          nextMiniHover = res.hitButton.id;
           break;
         }
         if (res.hitSurface === "deck" && res.hitButton) {
@@ -1260,9 +1556,9 @@ export function createSkyDomeVrController(
       hoveredInfoButtonId = nextInfoHover;
       infoDirty = true;
     }
-    if (nextMiniHover !== hoveredMiniPill) {
+    if (nextMiniHover !== hoveredMiniButtonId) {
       if (nextMiniHover) pulseHaptics(0.12, 15);
-      hoveredMiniPill = nextMiniHover;
+      hoveredMiniButtonId = nextMiniHover;
       miniDirty = true;
     }
 
@@ -1343,6 +1639,12 @@ export function createSkyDomeVrController(
       miniGeo.dispose();
       miniMat.dispose();
       miniTexture.dispose();
+      scopeRenderTarget.dispose();
+      scopeLensGeo.dispose();
+      scopeLensMat.dispose();
+      scopeBezelGeo.dispose();
+      scopeBezelMat.dispose();
+      scopeBezelTex.dispose();
       panelGeo.dispose();
       panelMat.dispose();
       panelTexture.dispose();

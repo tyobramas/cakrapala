@@ -169,13 +169,16 @@ export function createSolarSystemVrController(
   let xrPointerObs: Observer<PointerInfo> | null = null;
   let disposed = false;
 
-  // Hand / Trigger Drag-to-Orbit state (works with Hand Tracking & Controllers, zero feedback loop)
+  // Hand / Trigger Drag-to-Orbit + Smooth Pivot Zoom + Two-Hand Pinch-to-Zoom state
   let dragPointerId: number | null = null;
   let lastHandAz = 0;
   let lastHandEl = 0;
   let orbitYawApplied = 0;
   let dragVelYaw = 0;
   let dragVelEl = 0;
+  let zoomTargetPos: Vector3 | null = null;
+  const activePinchHands = new Map<number, Vector3>();
+  let lastPinchSpan: number | null = null;
 
   const activeControllers = new Set<WebXRInputSource>();
 
@@ -374,6 +377,9 @@ export function createSolarSystemVrController(
     dragPointerId = null;
     dragVelYaw = 0;
     dragVelEl = 0;
+    zoomTargetPos = null;
+    activePinchHands.clear();
+    lastPinchSpan = null;
     xrCam.position.copyFrom(pos);
     const dir = lookAtTarget.subtract(pos);
     const yaw = Math.atan2(dir.x, dir.z);
@@ -402,12 +408,34 @@ export function createSolarSystemVrController(
     placeVrRig(camPos, pose.position);
   };
 
-  const nudgeZoomAlongGaze = (stepFactor: number) => {
+  const applyZoomRadiusFactor = (factor: number, smooth = true) => {
     const xrCam = xrHelper?.baseExperience?.camera;
     if (!xrCam || !presenting) return;
-    const forward = xrCam.getForwardRay(1).direction;
-    const step = Math.max(3.5, Math.min(26, xrCam.position.length() * 0.22));
-    xrCam.position.addInPlace(forward.scale(step * stepFactor));
+    const pivotPose = lastState.selectedPlanetId
+      ? callbacks.getBodyWorldPose(lastState.selectedPlanetId)
+      : null;
+    const pivot = pivotPose ? pivotPose.position : VR_OVERVIEW_LOOK;
+    const minDist = Math.max(2.6, (pivotPose?.radius ?? 2.2) * 1.95);
+    const maxDist = 360;
+
+    const basePos = smooth && zoomTargetPos ? zoomTargetPos : xrCam.position;
+    const offset = basePos.subtract(pivot);
+    const curDist = Math.max(0.5, offset.length());
+    const nextDist = Math.max(minDist, Math.min(maxDist, curDist * factor));
+    const dir = offset.scale(1 / curDist);
+    const target = pivot.add(dir.scale(nextDist));
+
+    if (smooth) {
+      zoomTargetPos = target;
+    } else {
+      zoomTargetPos = null;
+      xrCam.position.copyFrom(target);
+    }
+  };
+
+  const nudgeZoomToPivot = (direction: 1 | -1) => {
+    // +1 = Zoom IN (28% closer to focused planet or Sun); -1 = Zoom OUT (38% farther)
+    applyZoomRadiusFactor(direction > 0 ? 0.72 : 1.38, true);
   };
 
   const buildHoverRing = () => {
@@ -632,7 +660,7 @@ export function createSolarSystemVrController(
 
     const pill = MeshBuilder.CreatePlane(
       "vr_solar_mini_pill",
-      { width: 0.44, height: 0.13 },
+      { width: 0.72, height: 0.13 },
       scene,
     );
     pill.parent = xrHelper.baseExperience.camera;
@@ -642,31 +670,72 @@ export function createSolarSystemVrController(
     pill.renderingGroupId = 2;
     pill.setEnabled(false);
 
-    const adt = AdvancedDynamicTexture.CreateForMesh(pill, 440, 130, true);
+    const adt = AdvancedDynamicTexture.CreateForMesh(pill, 720, 130, true);
     miniPillMesh = pill;
     miniPillTexture = adt;
 
-    const btn = Button.CreateSimpleButton("vr_mini_restore_btn", "☰  CONTROLS");
-    btn.width = "100%";
-    btn.height = "100%";
-    btn.color = GOLD_SOFT;
-    btn.background = OBSIDIAN_BG;
-    btn.thickness = 3;
-    btn.cornerRadius = 56;
-    btn.fontSize = 30;
-    btn.fontFamily = "monospace";
-    btn.onPointerEnterObservable.add(() => {
-      btn.background = CHIP_ACTIVE_BG;
-      pulseControllers(0.12, 16);
-    });
-    btn.onPointerOutObservable.add(() => {
-      btn.background = OBSIDIAN_BG;
-    });
-    btn.onPointerUpObservable.add(() => {
-      pulseControllers(0.28, 26);
-      setDeckMinimized(false);
-    });
-    adt.addControl(btn);
+    const shell = new Rectangle("vr_mini_shell");
+    shell.width = "100%";
+    shell.height = "100%";
+    shell.cornerRadius = 58;
+    shell.thickness = 3;
+    shell.color = "#E8C682AA";
+    shell.background = OBSIDIAN_BG;
+    adt.addControl(shell);
+
+    const row = new StackPanel("vr_mini_row");
+    row.isVertical = false;
+    row.width = "96%";
+    row.height = "84%";
+    row.spacing = 12;
+    shell.addControl(row);
+
+    const miniZoomOut = makeSpatialButton(
+      "vr_mini_zoom_out",
+      "− ZOOM",
+      172,
+      92,
+      () => {
+        pulseControllers(0.22, 22);
+        nudgeZoomToPivot(-1);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    miniZoomOut.cornerRadius = 44;
+    miniZoomOut.fontSize = 24;
+
+    const restoreBtn = makeSpatialButton(
+      "vr_mini_restore_btn",
+      "☰  CONTROLS",
+      320,
+      92,
+      () => {
+        pulseControllers(0.28, 26);
+        setDeckMinimized(false);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    restoreBtn.cornerRadius = 44;
+    restoreBtn.fontSize = 27;
+    setButtonStyle(restoreBtn, "gold");
+
+    const miniZoomIn = makeSpatialButton(
+      "vr_mini_zoom_in",
+      "+ ZOOM",
+      172,
+      92,
+      () => {
+        pulseControllers(0.22, 22);
+        nudgeZoomToPivot(1);
+      },
+      () => pulseControllers(0.12, 16),
+    );
+    miniZoomIn.cornerRadius = 44;
+    miniZoomIn.fontSize = 24;
+
+    row.addControl(miniZoomOut);
+    row.addControl(restoreBtn);
+    row.addControl(miniZoomIn);
   };
 
   const buildSpatialDeck = () => {
@@ -899,23 +968,23 @@ export function createSolarSystemVrController(
     );
     const zoomInBtn = makeSpatialButton(
       "vr_zoom_in",
-      "+ CLOSER",
+      "+ ZOOM IN",
       195,
       64,
       () => {
         pulseControllers(0.22, 22);
-        nudgeZoomAlongGaze(1);
+        nudgeZoomToPivot(1);
       },
       () => pulseControllers(0.1, 14),
     );
     const zoomOutBtn = makeSpatialButton(
       "vr_zoom_out",
-      "− FARTHER",
+      "− ZOOM OUT",
       195,
       64,
       () => {
         pulseControllers(0.22, 22);
-        nudgeZoomAlongGaze(-1);
+        nudgeZoomToPivot(-1);
       },
       () => pulseControllers(0.1, 14),
     );
@@ -958,7 +1027,7 @@ export function createSolarSystemVrController(
 
     const hint = new TextBlock(
       "vr_hint",
-      "PINCH/TRIGGER + DRAG SPACE: ORBIT  ·  TAP PLANET: 3D INFO  ·  — MINIMIZE: COLLAPSE  ·  B/Y: TOGGLE",
+      "1-HAND DRAG: ORBIT  ·  2-HAND PINCH OR −/+ ZOOM: ZOOM  ·  TAP PLANET: 3D INFO  ·  — MINIMIZE: COLLAPSE",
     );
     hint.color = "#94A3B8";
     hint.fontSize = 16;
@@ -980,9 +1049,17 @@ export function createSolarSystemVrController(
       const hitPlanetId: PlanetId | null =
         !isUiHit ? (meta?.planetId ?? (meta?.type === "sun" ? "sun" : null)) : null;
       const ptrId = (info.event as PointerEvent | undefined)?.pointerId ?? 0;
-      const rayDir = info.pickInfo?.ray?.direction;
+      const ray = info.pickInfo?.ray;
+      const rayDir = ray?.direction;
+      const xrCam = xrHelper?.baseExperience?.camera;
+      const handRelPos =
+        ray?.origin && xrCam ? ray.origin.subtract(xrCam.position) : null;
 
       if (info.type === PointerEventTypes.POINTERUP) {
+        activePinchHands.delete(ptrId);
+        if (activePinchHands.size < 2) {
+          lastPinchSpan = null;
+        }
         if (dragPointerId === ptrId) {
           dragPointerId = null;
         }
@@ -990,7 +1067,29 @@ export function createSolarSystemVrController(
       }
 
       if (info.type === PointerEventTypes.POINTERMOVE) {
+        // Two-hand pinch/spread zoom in empty space (works with Hand Tracking & dual controllers)
+        if (activePinchHands.has(ptrId) && handRelPos && dragOrbitEnabled) {
+          activePinchHands.set(ptrId, handRelPos);
+          if (activePinchHands.size >= 2) {
+            const pts = Array.from(activePinchHands.values());
+            const span = Math.max(0.06, Vector3.Distance(pts[0], pts[1]));
+            if (lastPinchSpan !== null) {
+              const ratio = lastPinchSpan / span;
+              if (Math.abs(ratio - 1) > 0.004) {
+                const clampedRatio = Math.max(0.84, Math.min(1.18, ratio));
+                applyZoomRadiusFactor(clampedRatio, false);
+              }
+            }
+            lastPinchSpan = span;
+            dragPointerId = null;
+            dragVelYaw = 0;
+            dragVelEl = 0;
+            return;
+          }
+        }
+
         if (dragPointerId === ptrId && dragOrbitEnabled && rayDir) {
+          zoomTargetPos = null;
           const dir = rayDir.normalizeToNew();
           const curHandAz = Math.atan2(dir.x, dir.z) - orbitYawApplied;
           const curHandEl = Math.asin(Math.max(-0.98, Math.min(0.98, dir.y)));
@@ -1037,6 +1136,18 @@ export function createSolarSystemVrController(
         }
 
         if (!isUiHit && dragOrbitEnabled && rayDir) {
+          if (handRelPos) {
+            activePinchHands.set(ptrId, handRelPos);
+            if (activePinchHands.size >= 2) {
+              const pts = Array.from(activePinchHands.values());
+              lastPinchSpan = Math.max(0.06, Vector3.Distance(pts[0], pts[1]));
+              dragPointerId = null;
+              dragVelYaw = 0;
+              dragVelEl = 0;
+              pulseControllers(0.18, 20);
+              return;
+            }
+          }
           const dir = rayDir.normalizeToNew();
           dragPointerId = ptrId;
           lastHandAz = Math.atan2(dir.x, dir.z) - orbitYawApplied;
@@ -1135,6 +1246,9 @@ export function createSolarSystemVrController(
         dragPointerId = null;
         dragVelYaw = 0;
         dragVelEl = 0;
+        zoomTargetPos = null;
+        activePinchHands.clear();
+        lastPinchSpan = null;
         leftStick.x = 0;
         leftStick.y = 0;
         rightStick.x = 0;
@@ -1168,6 +1282,16 @@ export function createSolarSystemVrController(
 
       if (dt <= 0) return;
 
+      // Smooth pivot zoom glide when tapping + ZOOM IN / - ZOOM OUT
+      if (zoomTargetPos) {
+        const lerpAlpha = 1 - Math.exp(-10 * dt);
+        Vector3.LerpToRef(xrCam.position, zoomTargetPos, lerpAlpha, xrCam.position);
+        if (Vector3.DistanceSquared(xrCam.position, zoomTargetPos) < 0.02) {
+          xrCam.position.copyFrom(zoomTargetPos);
+          zoomTargetPos = null;
+        }
+      }
+
       // Inertial glide after releasing a hand/trigger drag orbit
       if (dragPointerId === null && (Math.abs(dragVelYaw) > 0.005 || Math.abs(dragVelEl) > 0.005)) {
         applyOrbitStep(dragVelYaw * dt, dragVelEl * dt);
@@ -1180,6 +1304,7 @@ export function createSolarSystemVrController(
 
       const distScale = Math.max(8, Math.min(60, xrCam.position.length() * 0.42));
       if (leftStick.x !== 0 || leftStick.y !== 0) {
+        zoomTargetPos = null;
         const forward = xrCam.getForwardRay(1).direction;
         const right = Vector3.Cross(Vector3.Up(), forward).normalize();
         const move = forward
