@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   detectVrHeadsetLabel,
   hitTestSpatialButtons,
+  mobiusUnzoomUnitVec,
+  mobiusZoomUnitVec,
   probeImmersiveVrSupport,
   type SpatialButtonRect,
 } from "@/lib/vr/webxr";
@@ -54,5 +56,40 @@ describe("WebXR capability & spatial hit-testing", () => {
     expect(hitTestSpatialButtons(0.5, 0.5, buttons)).toBeNull();
     // Invalid NaN guard
     expect(hitTestSpatialButtons(Number.NaN, 0.5, buttons)).toBeNull();
+  });
+
+  it("performs exact unit-preserving conformal Möbius sky zoom and inverse roundtrip", () => {
+    const anchor = { x: 0, y: 0.6, z: 0.8 }; // unit vector
+    // Test vector ~5° away from anchor
+    const theta = (5 * Math.PI) / 180;
+    const sample = {
+      x: Math.sin(theta),
+      y: Math.cos(theta) * anchor.y,
+      z: Math.cos(theta) * anchor.z,
+    };
+
+    // Identity at zoom = 1
+    const id = mobiusZoomUnitVec(sample.x, sample.y, sample.z, anchor.x, anchor.y, anchor.z, 1);
+    expect(id.x).toBeCloseTo(sample.x, 12);
+    expect(id.y).toBeCloseTo(sample.y, 12);
+    expect(id.z).toBeCloseTo(sample.z, 12);
+    expect(id.scale).toBe(1);
+
+    // 4× conformal magnification preserves unit norm and magnifies angular separation ~4× near center
+    const zoomed = mobiusZoomUnitVec(sample.x, sample.y, sample.z, anchor.x, anchor.y, anchor.z, 4);
+    const norm = Math.hypot(zoomed.x, zoomed.y, zoomed.z);
+    expect(norm).toBeCloseTo(1, 12);
+
+    const newTheta = Math.acos(
+      Math.max(-1, Math.min(1, zoomed.x * anchor.x + zoomed.y * anchor.y + zoomed.z * anchor.z)),
+    );
+    expect(Math.tan(newTheta / 2)).toBeCloseTo(4 * Math.tan(theta / 2), 10);
+    expect(zoomed.scale).toBeGreaterThan(3.8);
+
+    // Exact inverse roundtrip recovers original sky direction to < 1e-11
+    const back = mobiusUnzoomUnitVec(zoomed.x, zoomed.y, zoomed.z, anchor.x, anchor.y, anchor.z, 4);
+    expect(back.x).toBeCloseTo(sample.x, 11);
+    expect(back.y).toBeCloseTo(sample.y, 11);
+    expect(back.z).toBeCloseTo(sample.z, 11);
   });
 });

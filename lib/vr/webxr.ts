@@ -130,6 +130,99 @@ export function hitTestSpatialButtons(
 }
 
 /**
+ * Exact conformal Möbius magnification on the celestial unit sphere S².
+ *
+ * Maps angular distance θ from anchor `t` to θ' satisfying tan(θ'/2) = zoom · tan(θ/2):
+ *  - Preserves all local angles & 1:1 circular shapes (zero stretching on Moon, Saturn, stars).
+ *  - Strictly unit-length output on S² with zero seam, pole singularity, or stereo FOV distortion.
+ *  - Returns both the zoomed unit direction and the exact local conformal scale factor.
+ */
+export function mobiusZoomUnitVec(
+  px: number,
+  py: number,
+  pz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  zoom: number,
+): { x: number; y: number; z: number; scale: number } {
+  if (!Number.isFinite(zoom) || zoom <= 1.00001) {
+    return { x: px, y: py, z: pz, scale: 1 };
+  }
+  const z2 = zoom * zoom;
+  const invSum = 1 / (z2 + 1);
+  const alpha = (z2 - 1) * invSum;
+  const beta = (2 * zoom) * invSum;
+  const c = px * tx + py * ty + pz * tz;
+  const denom = Math.max(1e-6, 1 - alpha * c);
+  const invDenom = 1 / denom;
+  const kT = (1 - beta) * c - alpha;
+  return {
+    x: (beta * px + kT * tx) * invDenom,
+    y: (beta * py + kT * ty) * invDenom,
+    z: (beta * pz + kT * tz) * invDenom,
+    scale: beta * invDenom,
+  };
+}
+
+/**
+ * Exact inverse Möbius magnification on S² (maps a zoomed visual ray back to true sky direction).
+ */
+export function mobiusUnzoomUnitVec(
+  px: number,
+  py: number,
+  pz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  zoom: number,
+): { x: number; y: number; z: number } {
+  if (!Number.isFinite(zoom) || zoom <= 1.00001) {
+    return { x: px, y: py, z: pz };
+  }
+  const z2 = zoom * zoom;
+  const invSum = 1 / (z2 + 1);
+  const alpha = (z2 - 1) * invSum;
+  const beta = (2 * zoom) * invSum;
+  const c = px * tx + py * ty + pz * tz;
+  const denom = Math.max(1e-6, 1 + alpha * c);
+  const invDenom = 1 / denom;
+  const kT = (1 - beta) * c + alpha;
+  return {
+    x: (beta * px + kT * tx) * invDenom,
+    y: (beta * py + kT * ty) * invDenom,
+    z: (beta * pz + kT * tz) * invDenom,
+  };
+}
+
+/**
+ * Shared GLSL conformal Möbius sky zoom functions (exact match to JS helpers above).
+ */
+export const GLSL_MOBIUS_SKY_ZOOM = `
+vec3 mobiusZoomDir(vec3 p, vec3 t, float zoom) {
+  if (zoom <= 1.0001) return p;
+  float z2 = zoom * zoom;
+  float invSum = 1.0 / (z2 + 1.0);
+  float alpha = (z2 - 1.0) * invSum;
+  float beta = (2.0 * zoom) * invSum;
+  float c = dot(p, t);
+  float denom = max(1e-5, 1.0 - alpha * c);
+  return normalize((beta * p + ((1.0 - beta) * c - alpha) * t) / denom);
+}
+
+vec3 mobiusUnzoomDir(vec3 p, vec3 t, float zoom) {
+  if (zoom <= 1.0001) return p;
+  float z2 = zoom * zoom;
+  float invSum = 1.0 / (z2 + 1.0);
+  float alpha = (z2 - 1.0) * invSum;
+  float beta = (2.0 * zoom) * invSum;
+  float c = dot(p, t);
+  float denom = max(1e-5, 1.0 + alpha * c);
+  return normalize((beta * p + ((1.0 - beta) * c + alpha) * t) / denom);
+}
+`;
+
+/**
  * React hook exposing real-time `immersive-vr` availability + headset name.
  */
 export function useWebXrAvailability(): {

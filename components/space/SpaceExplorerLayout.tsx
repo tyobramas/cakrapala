@@ -49,7 +49,6 @@ import { CometOrbitIcon } from "@/components/sky/SkyPremiumIcons";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
 import { triggerLightHaptic } from "@/lib/mobile/nativeBridge";
-import { useWebXrAvailability } from "@/lib/vr/webxr";
 
 const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 
@@ -108,23 +107,7 @@ export default function SpaceExplorerLayout() {
   const [selectedPlanetId, setSelectedPlanetId] = useState<PlanetId | null>(
     null
   );
-  const { isSupported: isVrSupported } = useWebXrAvailability();
-  const [isInVr, setIsInVr] = useState(false);
-  const [vrError, setVrError] = useState<string | null>(null);
   const sceneRef = useRef<SolarSystemSceneHandle | null>(null);
-
-  const handleToggleVr = useCallback(async () => {
-    setVrError(null);
-    try {
-      if (isInVr) {
-        await sceneRef.current?.exitVr();
-      } else {
-        await sceneRef.current?.enterVr();
-      }
-    } catch {
-      setVrError("Unable to start WebXR session on this browser.");
-    }
-  }, [isInVr]);
 
   const activePreset =
     SOLAR_TIME_PRESETS.find((p) => p.id === timePresetId) ??
@@ -622,46 +605,17 @@ export default function SpaceExplorerLayout() {
           ref={sceneRef}
           isPaused={isPaused}
           daysPerSecond={activePreset.daysPerSec}
-          timePresetId={timePresetId}
           showOrbits={showOrbits}
           showLabels={showLabels}
           showComets={showComets}
           comets={visibleComets}
           selectedCometId={selectedCometId}
           selectedPlanetId={selectedPlanetId}
-          simDateStr={simDateStr}
-          activeTelemetry={activeTelemetry}
           onPlanetSelected={handlePlanetSelected}
           onCometSelected={handleCometSelected}
           onEphemerisUpdate={handleEphemerisUpdate}
-          onVrTogglePause={handleTogglePause}
-          onVrTimePresetChange={handleTimePresetChange}
-          onVrToggleOrbits={handleToggleOrbits}
-          onVrToggleLabels={handleToggleLabels}
-          onVrToggleComets={handleToggleComets}
-          onVrResetOverview={handleResetCamera}
-          onVrStateChange={setIsInVr}
         />
       </div>
-
-      {/* Conditional WebXR Enter VR trigger — ONLY shown on WebXR-capable headsets (e.g. Meta Quest Browser) */}
-      {isVrSupported && !isInVr && !viewMode && (
-        <div className="pointer-events-auto fixed bottom-18 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-20">
-          <button
-            type="button"
-            onClick={() => void handleToggleVr()}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e8c682]/60 bg-[#040915]/88 px-5 py-2.5 font-mono text-xs font-semibold tracking-[0.18em] text-[#f6e4bc] uppercase shadow-[0_14px_36px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(232,198,130,0.3)] backdrop-blur-xl transition-all hover:bg-[#e8c682]/22 active:scale-95"
-          >
-            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
-            <span>Enter VR</span>
-          </button>
-          {vrError && (
-            <span className="rounded-full bg-black/80 px-3 py-1 font-mono text-[10px] text-amber-200">
-              {vrError}
-            </span>
-          )}
-        </div>
-      )}
 
       {/* ── 3B. Desktop Web Responsive Planet Controls (Zero Web Regression) ── */}
       {!isMobileHud && (

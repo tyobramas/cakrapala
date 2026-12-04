@@ -14,7 +14,11 @@ import {
   BODY_PROFILES,
   STAR_PROFILES,
 } from "@/lib/astronomy/celestialObjectProfiles";
-import { useWebXrAvailability } from "@/lib/vr/webxr";
+import {
+  GLSL_MOBIUS_SKY_ZOOM,
+  mobiusZoomUnitVec,
+  useWebXrAvailability,
+} from "@/lib/vr/webxr";
 import {
   TelemetryBackIcon as ArrowLeft,
   ChronoRewindIcon as Rewind,
@@ -2157,6 +2161,32 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     const skyWorldGroup = new THREE.Group();
     skyWorldGroup.name = "sky_world_group";
     scene.add(skyWorldGroup);
+
+    // Shared VR conformal Möbius full-sky zoom uniforms (1.0 outside VR => zero visual change)
+    const vrZoomUniforms = {
+      uVrZoom: { value: 1.0 },
+      uVrZoomAnchor: { value: new THREE.Vector3(0, 0.25, -0.968).normalize() },
+    };
+    const attachVrZoomToMaterial = (mat: THREE.Material) => {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uVrZoom = vrZoomUniforms.uVrZoom;
+        shader.uniforms.uVrZoomAnchor = vrZoomUniforms.uVrZoomAnchor;
+        shader.vertexShader =
+          `uniform float uVrZoom;\nuniform vec3 uVrZoomAnchor;\n${GLSL_MOBIUS_SKY_ZOOM}\n` +
+          shader.vertexShader.replace(
+            "#include <begin_vertex>",
+            `#include <begin_vertex>
+            if (uVrZoom > 1.0001) {
+              float rSky = length(transformed);
+              if (rSky > 1.0) {
+                transformed = mobiusZoomDir(transformed / rSky, uVrZoomAnchor, uVrZoom) * rSky;
+              }
+            }`,
+          );
+      };
+      mat.customProgramCacheKey = () => "bumantara-vr-mobius-zoom-v1";
+    };
+
     const camera = new THREE.PerspectiveCamera(camFovRef.current, width / height, 0.1, 2200);
     camera.position.set(0, 0, 0);
 
@@ -2226,6 +2256,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uShowMilkyWay: { value: 1.0 },
         uHorToGal: { value: new THREE.Matrix3() },
         uMilkyWayTex: { value: mwTex },
+        uVrZoom: vrZoomUniforms.uVrZoom,
+        uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
       },
       vertexShader: `
         varying vec3 vDir;
@@ -2245,10 +2277,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uniform float uShowMilkyWay;
         uniform mat3 uHorToGal;
         uniform sampler2D uMilkyWayTex;
+        uniform float uVrZoom;
+        uniform vec3 uVrZoomAnchor;
         varying vec3 vDir;
+        ${GLSL_MOBIUS_SKY_ZOOM}
 
         void main() {
-          vec3 n = normalize(vDir);
+          vec3 n = mobiusUnzoomDir(normalize(vDir), uVrZoomAnchor, uVrZoom);
           float y = clamp(n.y, 0.0, 1.0);
 
           // Linear deep-space baseline sky
@@ -2355,6 +2390,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uEclipseTotality: { value: 0.0 },
         uShowAtmosphere: { value: 1.0 },
         uHorizonCol: { value: new THREE.Color("#b8ddff") },
+        uVrZoom: vrZoomUniforms.uVrZoom,
+        uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -2371,13 +2408,16 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uniform float uEclipseTotality;
         uniform float uShowAtmosphere;
         uniform vec3 uHorizonCol;
+        uniform float uVrZoom;
+        uniform vec3 uVrZoomAnchor;
         varying vec3 vWorldDir;
+        ${GLSL_MOBIUS_SKY_ZOOM}
 
         const float PI = 3.14159265359;
         const float TWO_PI = 6.28318530718;
 
         void main() {
-          vec3 d = normalize(vWorldDir);
+          vec3 d = mobiusUnzoomDir(normalize(vWorldDir), uVrZoomAnchor, uVrZoom);
           float altDeg = degrees(asin(clamp(d.y, -1.0, 1.0)));
           if (altDeg > 23.5) discard;
 
@@ -2451,6 +2491,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       transparent: true,
       opacity: isMobileSkyPrestige ? 0.34 : 0.28,
     });
+    attachVrZoomToMaterial(horizRingMat);
     const horizRing = new THREE.LineLoop(horizGeom, horizRingMat);
     skyWorldGroup.add(horizRing);
     skyWorldGroup.add(landscapeGroup);
@@ -2506,6 +2547,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ),
       );
     }
+    azimuthGridGroup.traverse((obj) => {
+      if (obj instanceof THREE.Line && obj.material instanceof THREE.Material) {
+        attachVrZoomToMaterial(obj.material);
+      }
+    });
     skyWorldGroup.add(azimuthGridGroup);
 
     // 3B. Precision Equatorial (RA/Dec) Coordinate Grid + Celestial Equator + Golden Ecliptic
@@ -2544,6 +2590,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         }),
       ),
     );
+    equatorialGridGroup.traverse((obj) => {
+      if (obj instanceof THREE.Line && obj.material instanceof THREE.Material) {
+        attachVrZoomToMaterial(obj.material);
+      }
+    });
     skyWorldGroup.add(equatorialGridGroup);
 
     // 4. Persistent Yale BSC5 Starfield (2,887 Stars — updated in-place, zero GC)
@@ -2555,6 +2606,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       uniforms: {
         uBright: { value: 1.0 },
         uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
+        uVrZoom: vrZoomUniforms.uVrZoom,
+        uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
       },
       vertexShader: `
         attribute float aMag;
@@ -2563,13 +2616,25 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         varying float vMag;
         uniform float uBright;
         uniform float uPixelRatio;
+        uniform float uVrZoom;
+        uniform vec3 uVrZoomAnchor;
+        ${GLSL_MOBIUS_SKY_ZOOM}
         void main() {
           vColor = aColor;
           vMag = aMag;
+          vec3 pos = position;
+          float zoomBoost = 1.0;
+          if (uVrZoom > 1.0001) {
+            float r = length(pos);
+            if (r > 1.0) {
+              pos = mobiusZoomDir(pos / r, uVrZoomAnchor, uVrZoom) * r;
+            }
+            zoomBoost = mix(1.0, 1.35, clamp((uVrZoom - 1.0) / 7.0, 0.0, 1.0));
+          }
           float b = max(0.0, 5.8 - aMag);
-          float ptSize = (3.45 + pow(b, 1.38) * 1.70) * uPixelRatio;
-          gl_PointSize = clamp(ptSize, 3.0 * uPixelRatio, 25.3 * uPixelRatio);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          float ptSize = (3.45 + pow(b, 1.38) * 1.70) * uPixelRatio * zoomBoost;
+          gl_PointSize = clamp(ptSize, 3.0 * uPixelRatio, 28.0 * uPixelRatio);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
         }
       `,
       fragmentShader: `
@@ -2603,6 +2668,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       transparent: true,
       opacity: isMobileSkyPrestige ? 0.30 : 0.36,
     });
+    attachVrZoomToMaterial(normalLineMat);
     const normalLines = new THREE.LineSegments(normalLineGeom, normalLineMat);
     normalLines.frustumCulled = false;
     skyWorldGroup.add(normalLines);
@@ -2613,6 +2679,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       transparent: true,
       opacity: 0.95,
     });
+    attachVrZoomToMaterial(hlLineMat);
     const hlLines = new THREE.LineSegments(hlLineGeom, hlLineMat);
     hlLines.frustumCulled = false;
     skyWorldGroup.add(hlLines);
@@ -2672,6 +2739,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         side: THREE.DoubleSide,
         color: 0xbbeeff,
       });
+      attachVrZoomToMaterial(mat);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.frustumCulled = false;
       const entry = { mesh, geom, mat, grid };
@@ -2759,16 +2827,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       depthWrite: false,
       uniforms: {
         uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
+        uVrZoom: vrZoomUniforms.uVrZoom,
+        uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
       },
       vertexShader: `
         attribute vec3 aColor;
         attribute float aSize;
         varying vec3 vColor;
         uniform float uPixelRatio;
+        uniform float uVrZoom;
+        uniform vec3 uVrZoomAnchor;
+        ${GLSL_MOBIUS_SKY_ZOOM}
         void main() {
           vColor = aColor;
+          vec3 pos = position;
+          if (uVrZoom > 1.0001) {
+            float r = length(pos);
+            if (r > 1.0) {
+              pos = mobiusZoomDir(pos / r, uVrZoomAnchor, uVrZoom) * r;
+            }
+          }
           gl_PointSize = aSize * uPixelRatio;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
         }
       `,
       fragmentShader: `
@@ -2816,6 +2896,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       transparent: true,
       opacity: 0.35,
     });
+    attachVrZoomToMaterial(satTrailsMat);
     const satTrails = new THREE.LineSegments(satTrailsGeom, satTrailsMat);
     satTrails.frustumCulled = false;
     satellitesGroup.add(satTrails);
@@ -3079,10 +3160,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             );
             const sc = neb.type === "galaxy" ? 34 : neb.type === "planetary_nebula" ? 20 : 28;
             spr.scale.set(sc, sc, 1);
+            spr.userData.baseScale = sc;
             nebulaeGroup.add(spr);
             nebulaSpriteMap.set(neb.id, spr);
           }
           spr.position.set(neb.pos3D.x, neb.pos3D.y, neb.pos3D.z);
+          spr.userData.basePos = new THREE.Vector3(neb.pos3D.x, neb.pos3D.y, neb.pos3D.z);
           (spr.material as THREE.SpriteMaterial).opacity = isBrightDay ? 0.2 : 0.78;
         }
       }
@@ -3091,18 +3174,27 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       bodiesGroup.visible = t.showBodies;
       if (t.showBodies) {
         moonMesh.position.set(moon.pos3D.x, moon.pos3D.y, moon.pos3D.z);
+        moonMesh.userData.basePos = new THREE.Vector3(moon.pos3D.x, moon.pos3D.y, moon.pos3D.z);
+        moonMesh.userData.baseSize = 46;
+        moonMat.uniforms.uSize.value = 46;
         moonMat.uniforms.uPhaseRad.value = ((moon.phaseDeg ?? 180) * DEG2RAD);
         moonMat.uniforms.uGlowStrength.value = Math.max(0.15, (moon.illuminationFraction ?? 0.5) * 0.55);
         moonMat.uniforms.uDayFade.value = isBrightDay ? 0.45 : 1.0;
 
         const sunPos = azAltToVec3(sol.azimuthDeg, sol.altitudeDeg, BODY_LAYER_RADIUS);
         sunMesh.position.copy(sunPos);
+        sunMesh.userData.basePos = sunPos.clone();
+        sunMesh.userData.baseSize = 62;
+        sunMat.uniforms.uSize.value = 62;
         sunMat.uniforms.uGlowStrength.value = t.showAtmosphere ? 0.92 : 0.72;
 
         for (const p of planets) {
           const entry = planetMeshes[p.id];
           if (entry) {
             entry.mesh.position.set(p.pos3D.x, p.pos3D.y, p.pos3D.z);
+            entry.mesh.userData.basePos = new THREE.Vector3(p.pos3D.x, p.pos3D.y, p.pos3D.z);
+            entry.mesh.userData.baseSize = entry.baseSize;
+            entry.mat.uniforms.uSize.value = entry.baseSize;
             entry.mat.uniforms.uDayFade.value = isBrightDay ? 0.35 : 1.0;
           }
         }
@@ -3556,6 +3648,64 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     skyVrRef.current = vrController;
 
     let lastHudUpdate = 0;
+    let wasVrZoomed = false;
+
+    const applyVrZoomToBodiesAndNebulae = (zoom: number, anchor: THREE.Vector3) => {
+      const updateBody = (mesh: THREE.Mesh, mat: THREE.ShaderMaterial) => {
+        const bp = mesh.userData.basePos as THREE.Vector3 | undefined;
+        const bs = mesh.userData.baseSize as number | undefined;
+        if (!bp || !bs) return;
+        if (zoom <= 1.001) {
+          mesh.position.copy(bp);
+          mat.uniforms.uSize.value = bs;
+          return;
+        }
+        const r = bp.length();
+        if (r < 1) return;
+        const w = mobiusZoomUnitVec(
+          bp.x / r,
+          bp.y / r,
+          bp.z / r,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        mesh.position.set(w.x * r, w.y * r, w.z * r);
+        mat.uniforms.uSize.value = bs * Math.min(6.5, Math.max(0.42, w.scale));
+      };
+
+      updateBody(sunMesh, sunMat);
+      updateBody(moonMesh, moonMat);
+      for (const entry of Object.values(planetMeshes)) {
+        updateBody(entry.mesh, entry.mat);
+      }
+
+      nebulaSpriteMap.forEach((spr) => {
+        const bp = spr.userData.basePos as THREE.Vector3 | undefined;
+        const bs = spr.userData.baseScale as number | undefined;
+        if (!bp || !bs) return;
+        if (zoom <= 1.001) {
+          spr.position.copy(bp);
+          spr.scale.set(bs, bs, 1);
+          return;
+        }
+        const r = bp.length();
+        if (r < 1) return;
+        const w = mobiusZoomUnitVec(
+          bp.x / r,
+          bp.y / r,
+          bp.z / r,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        spr.position.set(w.x * r, w.y * r, w.z * r);
+        const sc = bs * Math.min(5.0, Math.max(0.45, w.scale));
+        spr.scale.set(sc, sc, 1);
+      });
+    };
 
     const animate = () => {
       // Sync heavy astronomical geometry ONLY when data/toggles changed
@@ -3566,13 +3716,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
       // Stereoscopic WebXR path: headset drives camera pose directly; skip 2D HTML canvas for 90fps stereo
       if (renderer.xr.isPresenting) {
-        const gaze = vrController.updateFrame();
-        if (gaze) {
-          camAzRef.current = gaze.azDeg;
-          camAltRef.current = gaze.altDeg;
+        const xrFrame = vrController.updateFrame();
+        if (xrFrame) {
+          camAzRef.current = xrFrame.azDeg;
+          camAltRef.current = xrFrame.altDeg;
+          vrZoomUniforms.uVrZoom.value = xrFrame.zoom;
+          vrZoomUniforms.uVrZoomAnchor.value.copy(xrFrame.zoomAnchorLocal);
+          if (xrFrame.zoom > 1.001) {
+            applyVrZoomToBodiesAndNebulae(xrFrame.zoom, xrFrame.zoomAnchorLocal);
+            wasVrZoomed = true;
+          } else if (wasVrZoomed) {
+            applyVrZoomToBodiesAndNebulae(1.0, xrFrame.zoomAnchorLocal);
+            wasVrZoomed = false;
+          }
         }
         renderer.render(scene, camera);
         return;
+      }
+
+      if (wasVrZoomed) {
+        vrZoomUniforms.uVrZoom.value = 1.0;
+        applyVrZoomToBodiesAndNebulae(1.0, vrZoomUniforms.uVrZoomAnchor.value);
+        wasVrZoomed = false;
       }
 
       // Smooth Fly-To Animation OR Inertial Damping

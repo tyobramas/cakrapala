@@ -6,10 +6,7 @@ import Image from "next/image";
 import { ArrowLeft, Bookmark, ChevronRight, Download, Smartphone, X } from "lucide-react";
 import { useWebXrAvailability } from "@/lib/vr/webxr";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
-import {
-  ConstellationLinesIcon,
-  SolarPlanetsIcon,
-} from "@/components/sky/SkyPremiumIcons";
+import { ConstellationLinesIcon } from "@/components/sky/SkyPremiumIcons";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -159,107 +156,67 @@ export default function VrHubClient() {
           </div>
         </header>
 
-        {/* Main VR Experience Portals */}
+        {/* Main VR Experience Portal — Sky Map 360° VR */}
         <main className="my-8 space-y-6">
           <div className="max-w-2xl space-y-2">
             <h2 className="font-[family-name:var(--font-orbitron)] text-2xl font-normal tracking-[0.14em] text-white uppercase sm:text-3xl">
-              Choose Your Spatial Experience
+              360° Spatial Planetarium
             </h2>
             <p className="text-sm leading-relaxed text-slate-300">
               {isSupported
-                ? "Select an observatory below, then tap Enter VR at the bottom of the screen to enter full stereoscopic 3D with controller laser pointers and hand tracking."
+                ? "Launch Sky Map 360° below, then tap Enter VR at the bottom of the screen for full stereoscopic 3D with hand tracking, 2-hand pinch zoom, and laser inspection."
                 : "Your current browser does not expose WebXR immersive-vr. Open this HTTPS page inside Meta Quest Browser (Quest 2, 3, 3S, or Pro) — an Enter VR trigger will appear automatically."}
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {/* Portal 1: Sky Map 360° VR */}
+          <div className="grid grid-cols-1">
+            {/* Flagship Portal: Sky Map 360° VR */}
             <Link
               href="/sky"
-              className="group relative flex min-h-[260px] flex-col justify-between overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#040915] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.7)] transition-all hover:-translate-y-0.5 hover:border-[#e8c682]/55"
+              className="group relative flex min-h-[300px] flex-col justify-between overflow-hidden rounded-[24px] border border-white/[0.15] bg-[#040915] p-7 shadow-[0_24px_60px_rgba(0,0,0,0.72)] transition-all hover:-translate-y-0.5 hover:border-[#e8c682]/60"
             >
               <Image
                 src="/mobile/portal-skymap.jpg"
                 alt="Sky Map 360 VR Planetarium"
                 fill
                 priority
-                sizes="(max-width: 768px) 100vw, 50vw"
-                className="object-cover object-center opacity-65 transition-transform duration-500 group-hover:scale-[1.04]"
+                sizes="100vw"
+                className="object-cover object-center opacity-70 transition-transform duration-500 group-hover:scale-[1.03]"
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#02050d] via-[#02050d]/65 to-[#02050d]/25"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#02050d] via-[#02050d]/60 to-[#02050d]/20"
               />
               <div className="relative z-10 flex items-center justify-between">
-                <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/45 px-3 py-1 font-mono text-[10px] tracking-[0.16em] text-sky-200 uppercase backdrop-blur-md">
+                <span className="inline-flex items-center gap-2 rounded-full border border-[#e8c682]/35 bg-black/50 px-3.5 py-1 font-mono text-[10px] tracking-[0.16em] text-[#f6e4bc] uppercase backdrop-blur-md">
                   <ConstellationLinesIcon className="h-3.5 w-3.5" />
                   360° Planetarium VR
                 </span>
-                <ChevronRight className="h-5 w-5 text-slate-300 transition-transform group-hover:translate-x-1 group-hover:text-[#f6e4bc]" />
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1 font-mono text-[10px] tracking-[0.14em] text-slate-200 uppercase backdrop-blur-md group-hover:border-[#e8c682]/55 group-hover:text-[#f6e4bc]">
+                  <span>Launch Sky VR</span>
+                  <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                </span>
               </div>
 
-              <div className="relative z-10 mt-16 space-y-2.5">
-                <h3 className="font-[family-name:var(--font-orbitron)] text-xl tracking-[0.14em] text-white uppercase">
+              <div className="relative z-10 mt-20 max-w-2xl space-y-2.5">
+                <h3 className="font-[family-name:var(--font-orbitron)] text-2xl tracking-[0.14em] text-white uppercase">
                   Sky Map 360° VR
                 </h3>
-                <p className="text-xs leading-relaxed text-slate-300">
-                  Stand under a real-time stereoscopic sky dome with 8K Milky Way, 88 IAU constellations, planets, horizon compass, and a floating 3D laser console.
+                <p className="text-xs leading-relaxed text-slate-200 sm:text-sm">
+                  Stand under a real-time stereoscopic sky dome with 8K Milky Way, 88 IAU constellations, planets, deep-sky nebulae, full-sky conformal zoom, and a minimizable 3D spatial deck.
                 </p>
-                <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[10px] text-[#f6e4bc]/90">
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    3D Labels &amp; Compass
+                <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[10px] text-[#f6e4bc]/95">
+                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2.5 py-0.5">
+                    2-Hand Pinch Full-Sky Zoom
                   </span>
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    Laser Sky ID
+                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2.5 py-0.5">
+                    1-Hand Drag 360° Spin
                   </span>
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    Grip to Recenter
+                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2.5 py-0.5">
+                    Tap Celestial Info Window
                   </span>
-                </div>
-              </div>
-            </Link>
-
-            {/* Portal 2: Solar System 3D VR */}
-            <Link
-              href="/solar-system"
-              className="group relative flex min-h-[260px] flex-col justify-between overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#040915] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.7)] transition-all hover:-translate-y-0.5 hover:border-[#e8c682]/55"
-            >
-              <Image
-                src="/mobile/portal-solarsystem.jpg"
-                alt="Solar System 3D Walk-In VR"
-                fill
-                priority
-                sizes="(max-width: 768px) 100vw, 50vw"
-                className="object-cover object-center opacity-70 transition-transform duration-500 group-hover:scale-[1.04]"
-              />
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#02050d] via-[#02050d]/65 to-[#02050d]/25"
-              />
-              <div className="relative z-10 flex items-center justify-between">
-                <span className="inline-flex items-center gap-2 rounded-full border border-[#e8c682]/30 bg-black/45 px-3 py-1 font-mono text-[10px] tracking-[0.16em] text-[#f6e4bc] uppercase backdrop-blur-md">
-                  <SolarPlanetsIcon className="h-3.5 w-3.5" />
-                  6DoF Orbital Orrery VR
-                </span>
-                <ChevronRight className="h-5 w-5 text-slate-300 transition-transform group-hover:translate-x-1 group-hover:text-[#f6e4bc]" />
-              </div>
-
-              <div className="relative z-10 mt-16 space-y-2.5">
-                <h3 className="font-[family-name:var(--font-orbitron)] text-xl tracking-[0.14em] text-white uppercase">
-                  Solar System 3D VR
-                </h3>
-                <p className="text-xs leading-relaxed text-slate-300">
-                  Float inside the real VSOP87 solar system with 8K Earth, Mars, Mercury &amp; Moon, Saturn&apos;s rings, 6DoF thumbstick flight, and instant planet fly-to.
-                </p>
-                <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[10px] text-[#f6e4bc]/90">
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    6DoF Stick Flight
-                  </span>
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    Hand Tracking
-                  </span>
-                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2 py-0.5">
-                    Spatial Deck
+                  <span className="rounded-lg border border-[#e8c682]/25 bg-[#e8c682]/10 px-2.5 py-0.5">
+                    Minimizable Control Pill
                   </span>
                 </div>
               </div>
@@ -272,21 +229,21 @@ export default function VrHubClient() {
           <div className="grid grid-cols-2 gap-3 font-mono text-[11px] sm:grid-cols-4">
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
-                Trigger / Pinch
+                1-Hand Pinch / Trigger
               </span>
-              <span className="text-slate-300">Tap Planet Info · Drag to Spin/Orbit</span>
+              <span className="text-slate-300">Tap Star/Planet Info · Drag Sky 360°</span>
             </div>
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
-                Zoom / Telescope
+                2-Hand Pinch / − +
               </span>
-              <span className="text-slate-300">−/+ Zoom Pill · Right Stick · 2-Hand Pinch</span>
+              <span className="text-slate-300">Pull Sky Closer (Conformal Zoom)</span>
             </div>
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
-                Left Thumbstick
+                Thumbstick
               </span>
-              <span className="text-slate-300">Fly Forward / Strafe (Solar)</span>
+              <span className="text-slate-300">Up/Down: Zoom · Left/Right: Spin Sky</span>
             </div>
             <div>
               <span className="block text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
