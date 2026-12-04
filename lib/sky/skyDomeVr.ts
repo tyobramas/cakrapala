@@ -62,6 +62,9 @@ export interface SkyVrPickedObject {
   altDeg: number;
   magLabel: string;
   distanceLabel: string;
+  /** Optional custom telemetry card headers (defaults to MAGNITUDE / DISTANCE) */
+  metric1Title?: string;
+  metric2Title?: string;
   statusLabel: string;
   summary: string;
   funFact?: string | null;
@@ -79,10 +82,19 @@ export interface SkyVrStateSnapshot {
   showAtmosphere: boolean;
   showGround: boolean;
   showBodies: boolean;
+  showNebulae: boolean;
   showComets: boolean;
+  showMeteors: boolean;
   showSatellites: boolean;
+  showAzimuthGrid: boolean;
+  showEquatorialGrid: boolean;
+  nightVision: boolean;
   bodyLabels: SkyVrLabelItem[];
   constellationLabels: SkyVrLabelItem[];
+  nebulaLabels: SkyVrLabelItem[];
+  cometLabels: SkyVrLabelItem[];
+  meteorLabels: SkyVrLabelItem[];
+  satelliteLabels: SkyVrLabelItem[];
 }
 
 export interface SkyVrCallbacks {
@@ -95,8 +107,13 @@ export interface SkyVrCallbacks {
       | "atmosphere"
       | "ground"
       | "bodies"
+      | "nebulae"
       | "comets"
-      | "satellites",
+      | "meteors"
+      | "satellites"
+      | "azgrid"
+      | "eqgrid"
+      | "nightvision",
   ) => void;
   onStepHours: (deltaHours: number) => void;
   onCycleWarp: () => void;
@@ -123,9 +140,9 @@ export interface SkyDomeVrHandle {
 }
 
 const PANEL_CANVAS_W = 1520;
-const PANEL_CANVAS_H = 680;
-const PANEL_WORLD_W = 1.56;
-const PANEL_WORLD_H = 0.70;
+const PANEL_CANVAS_H = 790;
+const PANEL_WORLD_W = 1.58;
+const PANEL_WORLD_H = 0.82;
 
 const MINI_CANVAS_W = 820;
 const MINI_CANVAS_H = 148;
@@ -302,10 +319,19 @@ export function createSkyDomeVrController(
     showAtmosphere: true,
     showGround: true,
     showBodies: true,
+    showNebulae: true,
     showComets: true,
+    showMeteors: true,
     showSatellites: true,
+    showAzimuthGrid: false,
+    showEquatorialGrid: false,
+    nightVision: false,
     bodyLabels: [],
     constellationLabels: [],
+    nebulaLabels: [],
+    cometLabels: [],
+    meteorLabels: [],
+    satelliteLabels: [],
   };
 
   // Room-locked VR UI & controllers stay on `scene`; sky-locked 3D labels live on `skyWorldGroup`
@@ -448,27 +474,65 @@ export function createSkyDomeVrController(
     disposeSpriteGroup(dynamicLabelsGroup);
     if (!presenting) return;
 
+    const addLabel = (
+      item: SkyVrLabelItem,
+      radius: number,
+      fontPx: number,
+      defaultScale: number,
+      altOffsetDeg = 0,
+      minAltIfGround = -2,
+    ) => {
+      if (state.showGround && item.altDeg < minAltIfGround) return;
+      const sp = createTextSprite(item.label, item.color, fontPx, item.scale ?? defaultScale);
+      const dir = skyAzAltToVec3(item.azDeg, Math.min(89, item.altDeg + altOffsetDeg), 1).normalize();
+      sp.userData.skyDir = dir;
+      sp.userData.skyRadius = radius;
+      sp.position.copy(dir).multiplyScalar(radius);
+      dynamicLabelsGroup.add(sp);
+    };
+
     if (state.showBodies) {
       for (const item of state.bodyLabels) {
-        if (state.showGround && item.altDeg < -2) continue;
-        const sp = createTextSprite(item.label.toUpperCase(), item.color, 40, item.scale ?? 5.6);
-        const dir = skyAzAltToVec3(item.azDeg, item.altDeg + 2.4, 1).normalize();
-        sp.userData.skyDir = dir;
-        sp.userData.skyRadius = 150;
-        sp.position.copy(dir).multiplyScalar(150);
-        dynamicLabelsGroup.add(sp);
+        addLabel(
+          { ...item, label: item.label.toUpperCase() },
+          150,
+          40,
+          5.6,
+          2.4,
+          -2,
+        );
       }
     }
 
     if (state.showNames) {
-      for (const item of state.constellationLabels) {
-        if (state.showGround && item.altDeg < 3) continue;
-        const sp = createTextSprite(item.label, "rgba(219, 234, 254, 0.88)", 32, 4.4);
-        const dir = skyAzAltToVec3(item.azDeg, item.altDeg, 1).normalize();
-        sp.userData.skyDir = dir;
-        sp.userData.skyRadius = 165;
-        sp.position.copy(dir).multiplyScalar(165);
-        dynamicLabelsGroup.add(sp);
+      if (state.showComets) {
+        for (const item of state.cometLabels) {
+          addLabel(item, 148, 34, 4.6, 2.0, -1);
+        }
+      }
+
+      if (state.showMeteors) {
+        for (const item of state.meteorLabels) {
+          addLabel(item, 146, 34, 4.6, 2.2, -1);
+        }
+      }
+
+      if (state.showSatellites) {
+        for (const item of state.satelliteLabels) {
+          addLabel(item, 142, 32, 4.2, 1.8, 0);
+        }
+      }
+
+      if (state.showNebulae) {
+        for (const item of state.nebulaLabels) {
+          addLabel(item, 158, 30, 4.0, 1.6, 2);
+        }
+      }
+
+      if (state.showConstellations) {
+        for (const item of state.constellationLabels) {
+          addLabel(item, 165, 32, 4.4, 0, 3);
+        }
       }
     }
     syncSpriteGroupZoom(dynamicLabelsGroup);
@@ -557,17 +621,17 @@ export function createSkyDomeVrController(
     infoCtx.textBaseline = "alphabetic";
     infoCtx.font = "600 22px ui-monospace, SFMono-Regular, Menlo, monospace";
     infoCtx.fillStyle = "#e8c682";
-    infoCtx.fillText(`${obj.category.toUpperCase()}  ·  ${obj.statusLabel.toUpperCase()}`, 52, 68);
+    infoCtx.fillText(`${obj.category.toUpperCase()}  ·  ${obj.statusLabel.toUpperCase()}`, 52, 68, w - 290);
 
-    infoCtx.font = "700 44px ui-monospace, SFMono-Regular, Menlo, monospace";
+    infoCtx.font = "700 42px ui-monospace, SFMono-Regular, Menlo, monospace";
     infoCtx.fillStyle = "#ffffff";
-    infoCtx.fillText(obj.name.toUpperCase(), 52, 126);
+    infoCtx.fillText(obj.name.toUpperCase(), 52, 126, w - 290);
 
     const cards = [
       { k: "AZIMUTH", v: `${Math.round(obj.azDeg)}° ${compassBearing(obj.azDeg)}` },
       { k: "ALTITUDE", v: `${obj.altDeg >= 0 ? "+" : ""}${obj.altDeg.toFixed(1)}°` },
-      { k: "MAGNITUDE", v: obj.magLabel },
-      { k: "DISTANCE", v: obj.distanceLabel },
+      { k: obj.metric1Title ?? "MAGNITUDE", v: obj.magLabel },
+      { k: obj.metric2Title ?? "DISTANCE", v: obj.distanceLabel },
     ];
     const cardW = (w - 104 - 20) / 2;
     const cardH = 96;
@@ -589,9 +653,9 @@ export function createSkyDomeVrController(
       infoCtx.fillStyle = "#94a3b8";
       infoCtx.fillText(c.k, cx + 22, cy + 36);
 
-      infoCtx.font = "700 28px ui-monospace, SFMono-Regular, Menlo, monospace";
+      infoCtx.font = "700 26px ui-monospace, SFMono-Regular, Menlo, monospace";
       infoCtx.fillStyle = i === 0 || i === 3 ? "#f6e4bc" : "#ffffff";
-      infoCtx.fillText(c.v, cx + 22, cy + 76);
+      infoCtx.fillText(c.v, cx + 22, cy + 76, cardW - 40);
     });
 
     const bodyY = 390;
@@ -831,9 +895,9 @@ export function createSkyDomeVrController(
       id: "zoom:out",
       label: "− ZOOM",
       u0: 0.455,
-      v0: 0.05,
+      v0: 0.04,
       u1: 0.535,
-      v1: 0.19,
+      v1: 0.16,
       active: false,
       accent: "neutral",
     });
@@ -841,9 +905,9 @@ export function createSkyDomeVrController(
       id: "zoom:reset",
       label: zLabel,
       u0: 0.542,
-      v0: 0.05,
+      v0: 0.04,
       u1: 0.596,
-      v1: 0.19,
+      v1: 0.16,
       active: isZoomed,
       accent: "gold",
     });
@@ -851,9 +915,9 @@ export function createSkyDomeVrController(
       id: "zoom:in",
       label: "+ ZOOM",
       u0: 0.603,
-      v0: 0.05,
+      v0: 0.04,
       u1: 0.683,
-      v1: 0.19,
+      v1: 0.16,
       active: isZoomed,
       accent: "gold",
     });
@@ -861,9 +925,9 @@ export function createSkyDomeVrController(
       id: "deck:minimize",
       label: "— MINIMIZE",
       u0: 0.695,
-      v0: 0.05,
+      v0: 0.04,
       u1: 0.830,
-      v1: 0.19,
+      v1: 0.16,
       active: false,
       accent: "gold",
     });
@@ -871,45 +935,69 @@ export function createSkyDomeVrController(
       id: "exit_vr",
       label: "EXIT VR",
       u0: 0.842,
-      v0: 0.05,
+      v0: 0.04,
       u1: 0.965,
-      v1: 0.19,
+      v1: 0.16,
       active: true,
       accent: "rose",
     });
 
-    // Row 1: 9 Layer Toggles
-    const layers: { id: string; label: string; active: boolean; accent?: "gold" | "emerald" }[] = [
-      { id: "layer:lines", label: "LINES", active: state.showConstellations, accent: "gold" },
-      { id: "layer:names", label: "NAMES", active: state.showNames, accent: "gold" },
-      { id: "layer:art", label: "ART", active: state.showArt, accent: "gold" },
-      { id: "layer:milkyway", label: "MILKY WAY", active: state.showMilkyWay, accent: "gold" },
-      { id: "layer:atmosphere", label: "ATMOS", active: state.showAtmosphere, accent: "gold" },
-      { id: "layer:ground", label: "GROUND", active: state.showGround, accent: "gold" },
-      { id: "layer:bodies", label: "PLANETS", active: state.showBodies, accent: "gold" },
-      { id: "layer:comets", label: "COMETS", active: state.showComets, accent: "gold" },
-      { id: "layer:satellites", label: "SATS", active: state.showSatellites, accent: "emerald" },
-    ];
-
     const marginX = 0.035;
     const gapX = 0.011;
     const totalW = 1 - marginX * 2;
-    const colW = (totalW - gapX * (layers.length - 1)) / layers.length;
-    layers.forEach((l, idx) => {
-      const u0 = marginX + idx * (colW + gapX);
-      btns.push({
-        id: l.id,
-        label: l.label,
-        u0,
-        v0: 0.34,
-        u1: u0 + colW,
-        v1: 0.54,
-        active: l.active,
-        accent: l.accent ?? "gold",
-      });
-    });
 
-    // Row 2: Time Controls + Hand-Drag Sky Spin Toggle + Reset Sky
+    const addRow = (
+      items: { id: string; label: string; active?: boolean; accent?: "gold" | "emerald" | "rose" | "neutral" }[],
+      v0: number,
+      v1: number,
+    ) => {
+      const colW = (totalW - gapX * (items.length - 1)) / items.length;
+      items.forEach((item, idx) => {
+        const u0 = marginX + idx * (colW + gapX);
+        btns.push({
+          id: item.id,
+          label: item.label,
+          u0,
+          v0,
+          u1: u0 + colW,
+          v1,
+          active: item.active,
+          accent: item.accent ?? "gold",
+        });
+      });
+    };
+
+    // Row 1: 7 Celestial & Deep-Sky Layers (Full Mobile Feature Parity!)
+    addRow(
+      [
+        { id: "layer:bodies", label: "PLANETS", active: state.showBodies, accent: "gold" },
+        { id: "layer:comets", label: "COMETS", active: state.showComets, accent: "gold" },
+        { id: "layer:meteors", label: "METEORS", active: state.showMeteors, accent: "gold" },
+        { id: "layer:satellites", label: "SATS", active: state.showSatellites, accent: "emerald" },
+        { id: "layer:nebulae", label: "DEEP SKY", active: state.showNebulae, accent: "gold" },
+        { id: "layer:milkyway", label: "MILKY WAY", active: state.showMilkyWay, accent: "gold" },
+        { id: "layer:atmosphere", label: "ATMOS", active: state.showAtmosphere, accent: "gold" },
+      ],
+      0.295,
+      0.455,
+    );
+
+    // Row 2: 7 Guides, Grids & Optics Layers
+    addRow(
+      [
+        { id: "layer:lines", label: "LINES", active: state.showConstellations, accent: "gold" },
+        { id: "layer:names", label: "NAMES", active: state.showNames, accent: "gold" },
+        { id: "layer:art", label: "ART", active: state.showArt, accent: "gold" },
+        { id: "layer:ground", label: "GROUND", active: state.showGround, accent: "gold" },
+        { id: "layer:azgrid", label: "AZ GRID", active: state.showAzimuthGrid, accent: "gold" },
+        { id: "layer:eqgrid", label: "EQ GRID", active: state.showEquatorialGrid, accent: "gold" },
+        { id: "layer:nightvision", label: "RED NIGHT", active: state.nightVision, accent: "rose" },
+      ],
+      0.495,
+      0.655,
+    );
+
+    // Row 3: 7 Time Transport + Hand-Drag Sky Spin + Reset Sky
     const warpLabel =
       state.warpSpeed === 0
         ? "PLAY"
@@ -919,34 +1007,24 @@ export function createSkyDomeVrController(
             ? "1H/S"
             : "6H/S";
 
-    const actions: { id: string; label: string; active?: boolean; accent?: "gold" | "emerald" | "neutral" }[] = [
-      { id: "time:-1h", label: "−1H" },
-      { id: "time:warp", label: warpLabel, active: state.warpSpeed !== 0, accent: "gold" },
-      { id: "time:+1h", label: "+1H" },
-      { id: "time:tonight", label: "21:00", accent: "gold" },
-      { id: "time:live", label: "LIVE", active: state.isLive, accent: "emerald" },
-      {
-        id: "sky:drag",
-        label: handDragEnabled ? "DRAG: ON" : "DRAG: OFF",
-        active: handDragEnabled,
-        accent: "gold",
-      },
-      { id: "sky:reset", label: "RESET SKY" },
-    ];
-    const actColW = (totalW - gapX * (actions.length - 1)) / actions.length;
-    actions.forEach((a, idx) => {
-      const u0 = marginX + idx * (actColW + gapX);
-      btns.push({
-        id: a.id,
-        label: a.label,
-        u0,
-        v0: 0.62,
-        u1: u0 + actColW,
-        v1: 0.81,
-        active: a.active,
-        accent: a.accent ?? "neutral",
-      });
-    });
+    addRow(
+      [
+        { id: "time:-1h", label: "−1H", accent: "neutral" },
+        { id: "time:warp", label: warpLabel, active: state.warpSpeed !== 0, accent: "gold" },
+        { id: "time:+1h", label: "+1H", accent: "neutral" },
+        { id: "time:tonight", label: "21:00", accent: "gold" },
+        { id: "time:live", label: "LIVE", active: state.isLive, accent: "emerald" },
+        {
+          id: "sky:drag",
+          label: handDragEnabled ? "DRAG: ON" : "DRAG: OFF",
+          active: handDragEnabled,
+          accent: "gold",
+        },
+        { id: "sky:reset", label: "RESET SKY", accent: "neutral" },
+      ],
+      0.695,
+      0.855,
+    );
 
     return btns;
   };
@@ -1019,7 +1097,7 @@ export function createSkyDomeVrController(
       panelCtx.beginPath();
       panelCtx.roundRect(bx, by, bw, bh, 16);
 
-      if (btn.accent === "rose") {
+      if (btn.active && btn.accent === "rose") {
         panelCtx.fillStyle = isHovered ? "rgba(225, 29, 72, 0.48)" : "rgba(136, 19, 55, 0.45)";
         panelCtx.strokeStyle = isHovered ? "#fda4af" : "rgba(251, 113, 133, 0.65)";
       } else if (btn.active && btn.accent === "emerald") {
@@ -1040,7 +1118,7 @@ export function createSkyDomeVrController(
       panelCtx.textAlign = "center";
       panelCtx.textBaseline = "middle";
       panelCtx.fillStyle =
-        btn.accent === "rose"
+        btn.active && btn.accent === "rose"
           ? "#fecdd3"
           : btn.active && btn.accent === "emerald"
             ? "#a7f3d0"
@@ -1119,8 +1197,13 @@ export function createSkyDomeVrController(
         | "atmosphere"
         | "ground"
         | "bodies"
+        | "nebulae"
         | "comets"
-        | "satellites";
+        | "meteors"
+        | "satellites"
+        | "azgrid"
+        | "eqgrid"
+        | "nightvision";
       callbacks.onToggle(k);
       return;
     }

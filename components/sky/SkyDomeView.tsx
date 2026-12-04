@@ -765,6 +765,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     showSatellites: true,
     showComets: true,
     showMeteors: true,
+    nightVision: false,
     eyepieceId: "none",
   });
 
@@ -783,6 +784,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       showSatellites,
       showComets,
       showMeteors,
+      nightVision,
       eyepieceId,
     };
   }, [
@@ -799,6 +801,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     showSatellites,
     showComets,
     showMeteors,
+    nightVision,
     eyepieceId,
   ]);
 
@@ -2162,10 +2165,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     skyWorldGroup.name = "sky_world_group";
     scene.add(skyWorldGroup);
 
-    // Shared VR conformal Möbius full-sky zoom uniforms (1.0 outside VR => zero visual change)
+    // Shared VR conformal Möbius full-sky zoom & VR night-vision uniforms (no-op outside VR)
     const vrZoomUniforms = {
       uVrZoom: { value: 1.0 },
       uVrZoomAnchor: { value: new THREE.Vector3(0, 0.25, -0.968).normalize() },
+      uVrNightVision: { value: 0.0 },
     };
     const attachVrZoomToMaterial = (mat: THREE.Material) => {
       mat.onBeforeCompile = (shader) => {
@@ -2258,6 +2262,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uMilkyWayTex: { value: mwTex },
         uVrZoom: vrZoomUniforms.uVrZoom,
         uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
+        uVrNightVision: vrZoomUniforms.uVrNightVision,
       },
       vertexShader: `
         varying vec3 vDir;
@@ -2279,6 +2284,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uniform sampler2D uMilkyWayTex;
         uniform float uVrZoom;
         uniform vec3 uVrZoomAnchor;
+        uniform float uVrNightVision;
         varying vec3 vDir;
         ${GLSL_MOBIUS_SKY_ZOOM}
 
@@ -2352,6 +2358,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           if (n.y < 0.0) {
             skyCol = mix(skyCol, vec3(0.001, 0.002, 0.006), clamp(-n.y * 0.75, 0.0, 0.75));
           }
+          if (uVrNightVision > 0.5) {
+            float lum = dot(skyCol, vec3(0.2126, 0.7152, 0.0722));
+            skyCol = vec3(lum * 1.15, lum * 0.12, lum * 0.06);
+          }
 
           gl_FragColor = vec4(skyCol, 1.0);
           #include <tonemapping_fragment>
@@ -2392,6 +2402,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uHorizonCol: { value: new THREE.Color("#b8ddff") },
         uVrZoom: vrZoomUniforms.uVrZoom,
         uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
+        uVrNightVision: vrZoomUniforms.uVrNightVision,
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -2410,6 +2421,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         uniform vec3 uHorizonCol;
         uniform float uVrZoom;
         uniform vec3 uVrZoomAnchor;
+        uniform float uVrNightVision;
         varying vec3 vWorldDir;
         ${GLSL_MOBIUS_SKY_ZOOM}
 
@@ -2463,6 +2475,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           col += vec3(0.009, 0.013, 0.017) * (1.0 - daylight);
           float haze = smoothstep(-3.0, 6.0, altDeg) * uShowAtmosphere * eclipseDim;
           col = mix(col, uHorizonCol, haze * mix(0.01, 0.085, daylight));
+          if (uVrNightVision > 0.5) {
+            float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            col = vec3(lum * 1.12, lum * 0.12, lum * 0.06);
+          }
 
           gl_FragColor = vec4(col, alpha);
           #include <tonemapping_fragment>
@@ -2901,6 +2917,50 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     satTrails.frustumCulled = false;
     satellitesGroup.add(satTrails);
 
+    // 10. Stereoscopic VR 3D Comets Group (anti-solar tail oriented billboards; hidden outside VR)
+    const vrCometsGroup = new THREE.Group();
+    vrCometsGroup.name = "vr_comets_group";
+    vrCometsGroup.visible = false;
+    skyWorldGroup.add(vrCometsGroup);
+    const vrCometTex = texLoader.load("/textures/comet-sprite.png");
+    vrCometTex.colorSpace = THREE.SRGBColorSpace;
+    const vrCometPlaneGeo = new THREE.PlaneGeometry(1, 224 / 512);
+    // Align exact coma peak centroid (0.1428, 0.5016) to local origin so tail sweeps outward cleanly
+    vrCometPlaneGeo.translate(0.5 - 0.1428, 0.5016 - 0.5, 0);
+    const vrCometMeshMap = new Map<string, THREE.Mesh>();
+
+    const orientVrCometMesh = (
+      mesh: THREE.Mesh,
+      headDir: THREE.Vector3,
+      tailDir: THREE.Vector3,
+      radius: number,
+      widthScale: number,
+    ) => {
+      mesh.position.copy(headDir).multiplyScalar(radius);
+      const toEye = headDir.clone().negate().normalize();
+      const tangentTail = tailDir
+        .clone()
+        .sub(headDir.clone().multiplyScalar(tailDir.dot(headDir)));
+      if (tangentTail.lengthSq() < 1e-6) {
+        tangentTail.set(-headDir.z, 0, headDir.x);
+      }
+      tangentTail.normalize();
+      const upVec = new THREE.Vector3().crossVectors(toEye, tangentTail).normalize();
+      const basis = new THREE.Matrix4().makeBasis(tangentTail, upVec, toEye);
+      mesh.quaternion.setFromRotationMatrix(basis);
+      mesh.scale.set(widthScale, widthScale, 1);
+    };
+
+    // 11. Stereoscopic VR 3D Meteor Showers & CNEOS Fireballs Group (hidden outside VR)
+    const vrMeteorsGroup = new THREE.Group();
+    vrMeteorsGroup.name = "vr_meteors_group";
+    vrMeteorsGroup.visible = false;
+    skyWorldGroup.add(vrMeteorsGroup);
+    const vrMeteorTex = texLoader.load("/textures/meteor-sprite.png");
+    vrMeteorTex.colorSpace = THREE.SRGBColorSpace;
+    const vrMeteorRingGeo = new THREE.RingGeometry(0.32, 0.36, 32);
+    const vrMeteorNodeMap = new Map<string, THREE.Group>();
+
     // ── Sync Function (runs ONLY when skyDataVersionRef changes, NEVER 60x/s!) ──
     let lastSyncedVersion = -1;
 
@@ -2915,6 +2975,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         constellations: cstl,
         topoNebulae: nebs,
         topoSats: sats,
+        topoComets: comets,
+        topoMeteors: meteors,
+        activeDayFireballs: fireballs,
       } = astroRef.current;
       const t = togglesRef.current;
       const sel = selectedTargetRef.current;
@@ -3259,6 +3322,115 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         satPointsGeom.setAttribute("aSize", new THREE.BufferAttribute(satSizes, 1));
         satTrailsGeom.setAttribute("position", new THREE.Float32BufferAttribute(trailPos, 3));
       }
+
+      // Update Stereoscopic VR 3D Comets (real JPL anti-solar tail billboards; shown only in VR)
+      const activeCometIds = new Set<string>();
+      for (const comet of comets) {
+        if (t.showGround && comet.altitudeDeg < getLandscapeHorizonAlt(comet.azimuthDeg)) {
+          continue;
+        }
+        activeCometIds.add(comet.id);
+        let mesh = vrCometMeshMap.get(comet.id);
+        const brightness = Math.max(0.45, Math.min(1.0, (18.5 - comet.mag) / 11.5));
+        const baseWidth = 36 + brightness * 34;
+        if (!mesh) {
+          const mat = new THREE.MeshBasicMaterial({
+            map: vrCometTex,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            opacity: Math.min(1, 0.78 + brightness * 0.22),
+          });
+          mesh = new THREE.Mesh(vrCometPlaneGeo, mat);
+          mesh.frustumCulled = false;
+          mesh.renderOrder = 14;
+          vrCometsGroup.add(mesh);
+          vrCometMeshMap.set(comet.id, mesh);
+        }
+        const headDir = new THREE.Vector3(comet.x, comet.y, comet.z).normalize();
+        const tailDir = new THREE.Vector3(comet.tailX, comet.tailY, comet.tailZ).normalize();
+        mesh.userData.headDir = headDir;
+        mesh.userData.tailDir = tailDir;
+        mesh.userData.baseWidth = baseWidth;
+        mesh.visible = true;
+        orientVrCometMesh(mesh, headDir, tailDir, BODY_LAYER_RADIUS, baseWidth);
+      }
+      vrCometMeshMap.forEach((mesh, id) => {
+        if (!activeCometIds.has(id)) mesh.visible = false;
+      });
+
+      // Update Stereoscopic VR 3D Meteor Shower Radiants & NASA CNEOS Fireballs (shown only in VR)
+      const activeMeteorIds = new Set<string>();
+      const upsertMeteorNode = (
+        id: string,
+        x: number,
+        y: number,
+        z: number,
+        isHighlight: boolean,
+        ringHex: number,
+      ) => {
+        activeMeteorIds.add(id);
+        let node = vrMeteorNodeMap.get(id);
+        const baseScale = isHighlight ? 34 : 26;
+        if (!node) {
+          node = new THREE.Group();
+          const spr = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: vrMeteorTex,
+              transparent: true,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              opacity: isHighlight ? 0.98 : 0.88,
+            }),
+          );
+          spr.scale.set(1, 1, 1);
+          spr.renderOrder = 15;
+          node.add(spr);
+
+          const ring = new THREE.Mesh(
+            vrMeteorRingGeo,
+            new THREE.MeshBasicMaterial({
+              color: ringHex,
+              transparent: true,
+              opacity: isHighlight ? 0.82 : 0.58,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          ring.renderOrder = 14;
+          node.add(ring);
+
+          vrMeteorsGroup.add(node);
+          vrMeteorNodeMap.set(id, node);
+        }
+        const dir = new THREE.Vector3(x, y, z).normalize();
+        node.userData.baseDir = dir;
+        node.userData.baseScale = baseScale;
+        node.position.copy(dir).multiplyScalar(BODY_LAYER_RADIUS);
+        node.lookAt(0, 0, 0);
+        node.scale.set(baseScale, baseScale, 1);
+        node.visible = true;
+      };
+
+      for (const m of meteors) {
+        if (t.showGround && m.altDeg < getLandscapeHorizonAlt(m.azDeg)) continue;
+        upsertMeteorNode(
+          `meteor:${m.id}`,
+          m.x,
+          m.y,
+          m.z,
+          m.status === "peak",
+          m.status === "peak" ? 0xfde047 : 0xbae6fd,
+        );
+      }
+      for (const fb of fireballs) {
+        if (t.showGround && fb.altDeg < getLandscapeHorizonAlt(fb.azDeg)) continue;
+        upsertMeteorNode(`fireball:${fb.id}`, fb.x, fb.y, fb.z, true, 0xfbbf24);
+      }
+      vrMeteorNodeMap.forEach((node, id) => {
+        if (!activeMeteorIds.has(id)) node.visible = false;
+      });
     };
 
     // ── Unified Multi-Touch Pointer Drag / Pinch-to-Zoom / Wheel / Click Picking ──
@@ -3631,8 +3803,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         else if (key === "atmosphere") setShowAtmosphere((p) => !p);
         else if (key === "ground") setShowGround((p) => !p);
         else if (key === "bodies") setShowBodies((p) => !p);
+        else if (key === "nebulae") setShowNebulae((p) => !p);
         else if (key === "comets") setShowComets((p) => !p);
+        else if (key === "meteors") setShowMeteors((p) => !p);
         else if (key === "satellites") setShowSatellites((p) => !p);
+        else if (key === "azgrid") setShowAzimuthGrid((p) => !p);
+        else if (key === "eqgrid") setShowEquatorialGrid((p) => !p);
+        else if (key === "nightvision") setNightVision((p) => !p);
       },
       onStepHours: (deltaHours) => setTimeOffsetMinutes((p) => p + Math.round(deltaHours * 60)),
       onCycleWarp: () =>
@@ -3705,6 +3882,69 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         const sc = bs * Math.min(5.0, Math.max(0.45, w.scale));
         spr.scale.set(sc, sc, 1);
       });
+
+      vrCometMeshMap.forEach((mesh) => {
+        if (!mesh.visible) return;
+        const headDir = mesh.userData.headDir as THREE.Vector3 | undefined;
+        const tailDir = mesh.userData.tailDir as THREE.Vector3 | undefined;
+        const baseWidth = mesh.userData.baseWidth as number | undefined;
+        if (!headDir || !tailDir || !baseWidth) return;
+        if (zoom <= 1.001) {
+          orientVrCometMesh(mesh, headDir, tailDir, BODY_LAYER_RADIUS, baseWidth);
+          return;
+        }
+        const wh = mobiusZoomUnitVec(
+          headDir.x,
+          headDir.y,
+          headDir.z,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        const wt = mobiusZoomUnitVec(
+          tailDir.x,
+          tailDir.y,
+          tailDir.z,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        orientVrCometMesh(
+          mesh,
+          new THREE.Vector3(wh.x, wh.y, wh.z),
+          new THREE.Vector3(wt.x, wt.y, wt.z),
+          BODY_LAYER_RADIUS,
+          baseWidth * Math.min(4.5, Math.max(0.45, wh.scale)),
+        );
+      });
+
+      vrMeteorNodeMap.forEach((node) => {
+        if (!node.visible) return;
+        const baseDir = node.userData.baseDir as THREE.Vector3 | undefined;
+        const baseScale = node.userData.baseScale as number | undefined;
+        if (!baseDir || !baseScale) return;
+        if (zoom <= 1.001) {
+          node.position.copy(baseDir).multiplyScalar(BODY_LAYER_RADIUS);
+          node.lookAt(0, 0, 0);
+          node.scale.set(baseScale, baseScale, 1);
+          return;
+        }
+        const w = mobiusZoomUnitVec(
+          baseDir.x,
+          baseDir.y,
+          baseDir.z,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        node.position.set(w.x * BODY_LAYER_RADIUS, w.y * BODY_LAYER_RADIUS, w.z * BODY_LAYER_RADIUS);
+        node.lookAt(0, 0, 0);
+        const sc = baseScale * Math.min(4.0, Math.max(0.45, w.scale));
+        node.scale.set(sc, sc, 1);
+      });
     };
 
     const animate = () => {
@@ -3716,6 +3956,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
       // Stereoscopic WebXR path: headset drives camera pose directly; skip 2D HTML canvas for 90fps stereo
       if (renderer.xr.isPresenting) {
+        vrCometsGroup.visible = togglesRef.current.showComets;
+        vrMeteorsGroup.visible = togglesRef.current.showMeteors;
+        vrZoomUniforms.uVrNightVision.value = togglesRef.current.nightVision ? 1.0 : 0.0;
         const xrFrame = vrController.updateFrame();
         if (xrFrame) {
           camAzRef.current = xrFrame.azDeg;
@@ -3734,6 +3977,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         return;
       }
 
+      vrCometsGroup.visible = false;
+      vrMeteorsGroup.visible = false;
+      vrZoomUniforms.uVrNightVision.value = 0.0;
       if (wasVrZoomed) {
         vrZoomUniforms.uVrZoom.value = 1.0;
         applyVrZoomToBodiesAndNebulae(1.0, vrZoomUniforms.uVrZoomAnchor.value);
@@ -4661,6 +4907,18 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       window.clearTimeout(orientationResizeTimer);
       horizonTex.dispose();
       groundCapTex.dispose();
+      vrCometTex.dispose();
+      vrCometPlaneGeo.dispose();
+      vrCometMeshMap.forEach((m) => (m.material as THREE.Material).dispose());
+      vrMeteorTex.dispose();
+      vrMeteorRingGeo.dispose();
+      vrMeteorNodeMap.forEach((grp) => {
+        grp.traverse((child) => {
+          if (child instanceof THREE.Sprite || child instanceof THREE.Mesh) {
+            (child.material as THREE.Material).dispose();
+          }
+        });
+      });
       landscapeMesh.geometry.dispose();
       landscapeMat.dispose();
       renderer.dispose();
@@ -4721,61 +4979,197 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         let bestObj: SkyVrPickedObject | null = null;
         let bestDist = 9.0;
 
-        const vrBodies = [
-          {
-            id: "sun",
-            name: "Sun",
-            category: "G2V Star",
-            azimuthDeg: solarState.azimuthDeg,
-            altitudeDeg: solarState.altitudeDeg,
-            mag: -26.7,
-          },
-          {
-            id: "moon",
-            name: "Moon",
-            category: `Natural Satellite · ${Math.round((topoMoon.illuminationFraction ?? 0.5) * 100)}% Lit`,
-            azimuthDeg: topoMoon.azimuthDeg,
-            altitudeDeg: topoMoon.altitudeDeg,
-            mag: topoMoon.mag,
-          },
-          ...topoPlanets.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: "Solar System Planet",
-            azimuthDeg: p.azimuthDeg,
-            altitudeDeg: p.altitudeDeg,
-            mag: p.mag,
-          })),
-        ];
+        // 1. Sun, Moon & 7 Planets
+        if (showBodies) {
+          const vrBodies = [
+            {
+              id: "sun",
+              name: "Sun",
+              category: "G2V Star",
+              azimuthDeg: solarState.azimuthDeg,
+              altitudeDeg: solarState.altitudeDeg,
+              mag: -26.7,
+            },
+            {
+              id: "moon",
+              name: "Moon",
+              category: `Natural Satellite · ${Math.round((topoMoon.illuminationFraction ?? 0.5) * 100)}% Lit`,
+              azimuthDeg: topoMoon.azimuthDeg,
+              altitudeDeg: topoMoon.altitudeDeg,
+              mag: topoMoon.mag,
+            },
+            ...topoPlanets.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category: "Solar System Planet",
+              azimuthDeg: p.azimuthDeg,
+              altitudeDeg: p.altitudeDeg,
+              mag: p.mag,
+            })),
+          ];
 
-        for (const b of vrBodies) {
-          if (showGround && b.altitudeDeg < -2) continue;
-          const d = angularDistDeg(azDeg, altDeg, b.azimuthDeg, b.altitudeDeg);
-          if (d < bestDist) {
-            bestDist = d;
-            const prof = BODY_PROFILES[b.id.toLowerCase()];
-            bestObj = {
-              id: `body:${b.id}`,
-              name: b.name,
-              category: b.category,
-              azDeg: b.azimuthDeg,
-              altDeg: b.altitudeDeg,
-              magLabel: `${b.mag.toFixed(1)} mag`,
-              distanceLabel: prof?.distanceLy ?? "Solar System",
-              statusLabel: b.altitudeDeg >= 0 ? "Visible" : "Below Horizon",
-              summary:
-                prof?.description ??
-                `${b.name} tracked live in topocentric sky coordinates from ${location.name}.`,
-              funFact: prof?.funFact ?? null,
-            };
+          for (const b of vrBodies) {
+            if (showGround && b.altitudeDeg < -2) continue;
+            const d = angularDistDeg(azDeg, altDeg, b.azimuthDeg, b.altitudeDeg);
+            if (d < bestDist) {
+              bestDist = d;
+              const prof = BODY_PROFILES[b.id.toLowerCase()];
+              bestObj = {
+                id: `body:${b.id}`,
+                name: b.name,
+                category: b.category,
+                azDeg: b.azimuthDeg,
+                altDeg: b.altitudeDeg,
+                magLabel: `${b.mag.toFixed(1)} mag`,
+                distanceLabel: prof?.distanceLy ?? "Solar System",
+                statusLabel: b.altitudeDeg >= 0 ? "Visible" : "Below Horizon",
+                summary:
+                  prof?.description ??
+                  `${b.name} tracked live in topocentric sky coordinates from ${location.name}.`,
+                funFact: prof?.funFact ?? null,
+              };
+            }
           }
         }
 
+        // 2. Active Comets (NASA/JPL SBDB)
+        if (showComets) {
+          for (const comet of topoComets) {
+            if (showGround && comet.altitudeDeg < -2) continue;
+            const d = angularDistDeg(azDeg, altDeg, comet.azimuthDeg, comet.altitudeDeg);
+            if (d < 8.0 && d < bestDist) {
+              bestDist = d;
+              const daysLabel =
+                comet.daysFromPerihelion < 0
+                  ? `${Math.abs(Math.round(comet.daysFromPerihelion))}d to perihelion`
+                  : `${Math.round(comet.daysFromPerihelion)}d past perihelion`;
+              bestObj = {
+                id: `comet:${comet.id}`,
+                name: comet.name,
+                category: `NASA/JPL Comet · ${comet.orbitClass}`,
+                azDeg: comet.azimuthDeg,
+                altDeg: comet.altitudeDeg,
+                metric1Title: "MAGNITUDE",
+                metric2Title: "EARTH DIST",
+                magLabel: `${comet.mag.toFixed(1)} mag`,
+                distanceLabel: `${comet.geocentricAu.toFixed(3)} AU`,
+                statusLabel: `${comet.heliocentricAu.toFixed(2)} AU Sun`,
+                summary: `Designation ${comet.designation}. Heliocentric r = ${comet.heliocentricAu.toFixed(3)} AU, perihelion q = ${comet.perihelionAu.toFixed(3)} AU (${comet.perihelionDateIso}), eccentricity e = ${comet.eccentricity.toFixed(4)}, solar elongation ${comet.elongationDeg.toFixed(1)}°.`,
+                funFact: `${daysLabel} · Anti-solar tail PA ${Math.round(comet.tailPaDeg)}°`,
+              };
+            }
+          }
+        }
+
+        // 3. Active Meteor Showers (IAU MDC / IMO) & Same-Day NASA CNEOS Fireballs
+        if (showMeteors) {
+          for (const m of topoMeteors) {
+            if (showGround && m.altDeg < -2) continue;
+            const d = angularDistDeg(azDeg, altDeg, m.azDeg, m.altDeg);
+            if (d < 8.5 && d < bestDist) {
+              bestDist = d;
+              const rateStr =
+                m.predictedHourlyRate >= 1
+                  ? `~${Math.round(m.predictedHourlyRate)}/hr (ZHR ${Math.round(m.predictedZhrNow)})`
+                  : `ZHR ${Math.round(m.predictedZhrNow)} (max ${m.zhrMax})`;
+              bestObj = {
+                id: `meteor:${m.id}`,
+                name: m.name,
+                category: `IAU Meteor Shower · ${m.code}`,
+                azDeg: m.azDeg,
+                altDeg: m.altDeg,
+                metric1Title: "EST. RATE",
+                metric2Title: "ENTRY SPEED",
+                magLabel: rateStr,
+                distanceLabel: `${m.velocityKmS} km/s`,
+                statusLabel: m.status === "peak" ? "PEAK ACTIVE" : "ACTIVE",
+                summary: `${m.visibilityLabel}. ${m.note} Radiant J2000 RA ${m.raDeg.toFixed(1)}°, Dec ${m.decDeg >= 0 ? "+" : ""}${m.decDeg.toFixed(1)}°. Peak UTC: ${m.peakDateIso.slice(0, 10)}.`,
+                funFact: `Parent body: ${m.parentBody}`,
+              };
+            }
+          }
+
+          for (const fb of activeDayFireballs) {
+            if (showGround && fb.altDeg < -2) continue;
+            const d = angularDistDeg(azDeg, altDeg, fb.azDeg, fb.altDeg);
+            if (d < 8.5 && d < bestDist) {
+              bestDist = d;
+              bestObj = {
+                id: `fireball:${fb.id}`,
+                name: `CNEOS Fireball`,
+                category: "NASA JPL Atmospheric Bolide",
+                azDeg: fb.azDeg,
+                altDeg: fb.altDeg,
+                metric1Title: "IMPACT ENERGY",
+                metric2Title: "SLANT RANGE",
+                magLabel: `${fb.impactEnergyKt.toFixed(2)} kt TNT`,
+                distanceLabel: `${Math.round(fb.slantRangeKm).toLocaleString()} km`,
+                statusLabel: fb.dateLabel.slice(0, 10),
+                summary: `Observed atmospheric bolide at ${fb.dateLabel} UTC (${fb.latitude.toFixed(2)}°, ${fb.longitude.toFixed(2)}°). Burst altitude: ${fb.altitudeKm !== null ? `${fb.altitudeKm.toFixed(1)} km` : "N/A"}, entry speed: ${fb.velocityKmS !== null ? `${fb.velocityKmS.toFixed(1)} km/s` : "N/A"}.`,
+                funFact: `Ground distance ${Math.round(fb.groundDistanceKm).toLocaleString()} km · Radiated ${fb.radiatedEnergy10e10J.toFixed(1)}×10¹⁰ J`,
+              };
+            }
+          }
+        }
+
+        // 4. Live Orbital Satellites (ISS, Tiangong, Hubble, Starlink, Weather, GNSS, Science)
+        if (showSatellites) {
+          for (const sat of topoSats.satellites) {
+            if (showGround && sat.altitudeDeg < 0) continue;
+            const d = angularDistDeg(azDeg, altDeg, sat.azimuthDeg, sat.altitudeDeg);
+            if (d < 7.5 && d < bestDist) {
+              bestDist = d;
+              bestObj = {
+                id: `sat:${sat.id}`,
+                name: sat.name,
+                category: `Satellite · ${sat.categoryLabel}`,
+                azDeg: sat.azimuthDeg,
+                altDeg: sat.altitudeDeg,
+                metric1Title: "ORBIT ALT",
+                metric2Title: "VELOCITY",
+                magLabel: `${Math.round(sat.altitudeKm).toLocaleString()} km`,
+                distanceLabel: `${sat.speedKmS.toFixed(2)} km/s`,
+                statusLabel: sat.isSunlit ? "Sunlit" : "In Earth Shadow",
+                summary: `NORAD #${sat.noradId}${sat.intlDesig ? ` (${sat.intlDesig})` : ""}. Live SGP4 propagation from ${location.name}: slant range ${Math.round(sat.rangeKm).toLocaleString()} km, orbital velocity ${Math.round(sat.speedKmH).toLocaleString()} km/h.`,
+                funFact: sat.isSunlit
+                  ? "Currently illuminated by sunlight above Earth's shadow — visible to naked eye/optics."
+                  : "Currently passing through Earth's shadow cone (eclipsed).",
+              };
+            }
+          }
+        }
+
+        // 5. Deep Sky Nebulae & Galaxies
+        if (showNebulae) {
+          for (const neb of topoNebulae) {
+            if (showGround && neb.altitudeDeg < 0) continue;
+            const d = angularDistDeg(azDeg, altDeg, neb.azimuthDeg, neb.altitudeDeg);
+            if (d < 8.0 && d < bestDist) {
+              bestDist = d;
+              bestObj = {
+                id: `nebula:${neb.id}`,
+                name: `${neb.name} (${neb.messierNgc})`,
+                category: `Deep Sky · ${neb.typeLabel}`,
+                azDeg: neb.azimuthDeg,
+                altDeg: neb.altitudeDeg,
+                metric1Title: "MAGNITUDE",
+                metric2Title: "DISTANCE",
+                magLabel: `${neb.mag.toFixed(1)} mag`,
+                distanceLabel: neb.distanceLy,
+                statusLabel: neb.constellation,
+                summary: neb.description,
+                funFact: `Constellation: ${neb.constellation} · Catalog: ${neb.messierNgc}`,
+              };
+            }
+          }
+        }
+
+        // 6. Bright Yale BSC5 Stars
         for (const s of topoStars) {
           if (!s.name || s.mag > 3.5) continue;
           if (showGround && s.altitudeDeg < 0) continue;
           const d = angularDistDeg(azDeg, altDeg, s.azimuthDeg, s.altitudeDeg);
-          if (d < bestDist) {
+          if (d < 6.8 && d < bestDist) {
             bestDist = d;
             const prof = STAR_PROFILES[s.name.toLowerCase()];
             bestObj = {
@@ -4795,7 +5189,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           }
         }
 
-        if (!bestObj) {
+        // 7. 88 IAU Constellations (fallback when pointing near constellation center)
+        if (!bestObj && showConstellations) {
           let bestConDist = 13.0;
           for (const c of constellations) {
             if (showGround && c.centerAltDeg < 0) continue;
@@ -4809,6 +5204,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                 category: `IAU Constellation · ${c.abbreviation}`,
                 azDeg: c.centerAzDeg,
                 altDeg: c.centerAltDeg,
+                metric1Title: "ALPHA STAR",
+                metric2Title: "BEST MONTH",
                 magLabel: prof?.brightestStar ?? "IAU 88",
                 distanceLabel: prof?.monthBestSeen ?? "Deep Sky",
                 statusLabel: c.centerAltDeg >= 0 ? "Visible" : "Below Horizon",
@@ -4828,15 +5225,37 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [
     handleJumpTonight,
     location.name,
+    showBodies,
+    showComets,
+    showMeteors,
+    showSatellites,
+    showNebulae,
+    showConstellations,
     showGround,
     solarState,
     topoMoon,
     topoPlanets,
+    topoComets,
+    topoMeteors,
+    activeDayFireballs,
+    topoSats,
+    topoNebulae,
     topoStars,
     constellations,
   ]);
 
   useEffect(() => {
+    // Prioritize space stations, telescopes, and high-elevation satellites for clean readable 3D labels
+    const labeledSats = [
+      ...topoSats.satellites.filter(
+        (s) => s.category === "station" || s.category === "telescope",
+      ),
+      ...topoSats.satellites
+        .filter((s) => s.category !== "station" && s.category !== "telescope" && s.altitudeDeg >= 12)
+        .sort((a, b) => b.altitudeDeg - a.altitudeDeg)
+        .slice(0, 12),
+    ].slice(0, 18);
+
     skyVrRef.current?.syncState({
       locationName: location.name,
       clockLabel: `${localClock.dateStr} ${localClock.time} ${localClock.tzLabel}`,
@@ -4849,8 +5268,13 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       showAtmosphere,
       showGround,
       showBodies,
+      showNebulae,
       showComets,
+      showMeteors,
       showSatellites,
+      showAzimuthGrid,
+      showEquatorialGrid,
+      nightVision,
       bodyLabels: [
         {
           id: "sun",
@@ -4877,6 +5301,53 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           scale: 5.4,
         })),
       ],
+      cometLabels: topoComets.map((c) => ({
+        id: c.id,
+        label: `☄ ${c.name}`,
+        azDeg: c.azimuthDeg,
+        altDeg: c.altitudeDeg,
+        color: "#e0f2fe",
+        scale: 4.6,
+      })),
+      meteorLabels: [
+        ...topoMeteors.map((m) => ({
+          id: m.id,
+          label: `${m.status === "peak" ? "PEAK · " : ""}${m.name}`,
+          azDeg: m.azDeg,
+          altDeg: m.altDeg,
+          color: m.status === "peak" ? "#fef08a" : "#e2e8f0",
+          scale: m.status === "peak" ? 5.0 : 4.4,
+        })),
+        ...activeDayFireballs.map((fb) => ({
+          id: fb.id,
+          label: `CNEOS ${fb.impactEnergyKt.toFixed(2)}kt`,
+          azDeg: fb.azDeg,
+          altDeg: fb.altDeg,
+          color: "#fde68a",
+          scale: 4.8,
+        })),
+      ],
+      satelliteLabels: labeledSats.map((s) => ({
+        id: s.id,
+        label: s.name,
+        azDeg: s.azimuthDeg,
+        altDeg: s.altitudeDeg,
+        color:
+          s.category === "station"
+            ? "#f5deb3"
+            : s.category === "telescope"
+              ? "#bae6fd"
+              : "#86efac",
+        scale: s.category === "station" || s.category === "telescope" ? 4.6 : 3.9,
+      })),
+      nebulaLabels: topoNebulae.map((neb) => ({
+        id: neb.id,
+        label: `${neb.name} (${neb.messierNgc})`,
+        azDeg: neb.azimuthDeg,
+        altDeg: neb.altitudeDeg,
+        color: "rgba(216, 180, 254, 0.90)",
+        scale: 4.0,
+      })),
       constellationLabels: constellations.map((c) => ({
         id: c.abbreviation,
         label: c.name,
@@ -4899,11 +5370,21 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     showAtmosphere,
     showGround,
     showBodies,
+    showNebulae,
     showComets,
+    showMeteors,
     showSatellites,
+    showAzimuthGrid,
+    showEquatorialGrid,
+    nightVision,
     solarState,
     topoMoon,
     topoPlanets,
+    topoComets,
+    topoMeteors,
+    activeDayFireballs,
+    topoSats,
+    topoNebulae,
     constellations,
   ]);
 
