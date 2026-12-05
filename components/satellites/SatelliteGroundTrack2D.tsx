@@ -61,7 +61,7 @@ export default function SatelliteGroundTrack2D({
 
     if (!earthImgRef.current) {
       const img = new Image();
-      img.src = "/textures/planets/hd/earth.webp";
+      img.src = "/textures/planets/earth_day_4k.webp";
       img.onerror = () => {
         img.src = "/textures/planets/earth.jpg";
       };

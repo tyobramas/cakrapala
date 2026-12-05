@@ -19,6 +19,11 @@ import type { SatelliteOmmRecord } from "@/lib/satellites/catalogTypes";
 import type { SelectedSatelliteAnalysisMessage } from "@/lib/satellites/catalogWorkerTypes";
 import { computeSubsolarPoint } from "@/lib/satellites/sgp4Precision";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
+import { probeWebGLDeviceTier } from "@/lib/mobile/deviceTier";
+import {
+  createHdEarthTileLayer,
+  type HdEarthTileLayerHandle,
+} from "@/lib/earth/hdEarthTiles";
 
 export type OrbitalRegimeFilter = "all" | "leo" | "meo" | "geo";
 
@@ -162,14 +167,11 @@ export default function OrbitalCatalogGlobe({
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     const isMobile = isCapacitorNative() || width < 1024;
-    const pixelRatio = isMobile
-      ? Math.min(window.devicePixelRatio || 1, 1.5)
-      : Math.min(window.devicePixelRatio || 1, 2);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#01030a");
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 800);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.01, 800);
     camera.position.copy(latLonAltToWorld(8, 108, 22_000));
     cameraRef.current = camera;
 
@@ -178,8 +180,10 @@ export default function OrbitalCatalogGlobe({
       alpha: false,
       powerPreference: "high-performance",
     });
+    const tierProfile = probeWebGLDeviceTier(renderer.getContext());
+    const effectivePixelRatio = Math.min(window.devicePixelRatio || 1, tierProfile.maxPixelRatio);
     renderer.setSize(width, height);
-    renderer.setPixelRatio(pixelRatio);
+    renderer.setPixelRatio(effectivePixelRatio);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     container.appendChild(renderer.domElement);
@@ -187,10 +191,10 @@ export default function OrbitalCatalogGlobe({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
-    controls.minDistance = 2.35;
+    controls.minDistance = GLOBE_RADIUS * 1.028;
     controls.maxDistance = 42.0;
     controls.rotateSpeed = 0.72;
-    controls.zoomSpeed = 0.95;
+    controls.zoomSpeed = 1.02;
     controlsRef.current = controls;
 
     // Cancel camera fly animation if user starts dragging manually
@@ -200,7 +204,9 @@ export default function OrbitalCatalogGlobe({
     controls.addEventListener("start", onControlStart);
 
     const texLoader = new THREE.TextureLoader();
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobile ? 4 : 8);
+    const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
+    const canUse8k = maxTexSize >= 8192 && tierProfile.tier !== "lite";
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), tierProfile.tier === "lite" ? 4 : 8);
 
     // ── A. Deep-Space Background (2K mobile-fast Milky Way vs 8K desktop ESO panorama) ──
     const milkyTex = texLoader.load(
@@ -255,7 +261,7 @@ export default function OrbitalCatalogGlobe({
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uPixelRatio: { value: pixelRatio },
+        uPixelRatio: { value: effectivePixelRatio },
       },
       vertexShader: `
         attribute vec3 aColor;
@@ -280,45 +286,34 @@ export default function OrbitalCatalogGlobe({
     });
     scene.add(new THREE.Points(starGeo, starMat));
 
-    // ── B. Photorealistic Earth (2K mobile-lightweight ~28MB VRAM vs 8K desktop ~540MB VRAM) ──
-    const dayTex = texLoader.load(
-      isMobile ? "/textures/planets/earth.jpg" : "/textures/planets/earth_day_8k.webp",
-    );
-    dayTex.colorSpace = THREE.SRGBColorSpace;
-    dayTex.anisotropy = maxAniso;
+    // ── B. Photorealistic HD Earth (instant offline 4K + progressive 8K + zoom HD tiles) ──
+    const configureColorTex = (t: THREE.Texture) => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = maxAniso;
+      return t;
+    };
+    const ownedTextures: THREE.Texture[] = [milkyTex];
+    let isDisposed = false;
 
-    const nightTex = texLoader.load(
-      isMobile ? "/textures/planets/earth_night.jpg" : "/textures/planets/earth_night_8k.webp",
-    );
-    nightTex.colorSpace = THREE.SRGBColorSpace;
-    nightTex.anisotropy = maxAniso;
-
-    let cloudsTex: THREE.Texture;
-    if (isMobile) {
-      // Zero-decode 1x1 black cloud placeholder on mobile: eliminates 134 MB 8K cloud VRAM stall
-      const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
-      blank.needsUpdate = true;
-      cloudsTex = blank;
-    } else {
-      cloudsTex = texLoader.load("/textures/planets/earth_clouds_8k.webp");
-      cloudsTex.colorSpace = THREE.SRGBColorSpace;
-      cloudsTex.anisotropy = maxAniso;
-    }
-
+    let activeDayTex = configureColorTex(texLoader.load("/textures/planets/earth_day_4k.webp"));
+    let activeNightTex = configureColorTex(texLoader.load("/textures/planets/earth_night_4k.webp"));
+    let activeCloudsTex = configureColorTex(texLoader.load("/textures/planets/earth_clouds_4k.webp"));
     const waterMaskTex = texLoader.load("/textures/planets/earth_water_mask.png");
+    ownedTextures.push(activeDayTex, activeNightTex, activeCloudsTex, waterMaskTex);
 
     const initSolar = computeSubsolarPoint(new Date());
     const initSunDir = latLonAltToWorld(initSolar.solarLatDeg, initSolar.solarLonDeg, 0).normalize();
 
     const earthMat = new THREE.ShaderMaterial({
       uniforms: {
-        uDayMap: { value: dayTex },
-        uNightMap: { value: nightTex },
-        uCloudsMap: { value: cloudsTex },
+        uDayMap: { value: activeDayTex },
+        uNightMap: { value: activeNightTex },
+        uCloudsMap: { value: activeCloudsTex },
         uWaterMask: { value: waterMaskTex },
         uSunDir: { value: initSunDir },
         uEnableDayNight: { value: showLighting ? 1.0 : 0.0 },
         uCameraPos: { value: camera.position.clone() },
+        uCloudFade: { value: 1.0 },
       },
       vertexShader: `
         uniform vec3 uCameraPos;
@@ -340,6 +335,7 @@ export default function OrbitalCatalogGlobe({
         uniform sampler2D uWaterMask;
         uniform vec3 uSunDir;
         uniform float uEnableDayNight;
+        uniform float uCloudFade;
 
         varying vec2 vUv;
         varying vec3 vNormal;
@@ -352,7 +348,7 @@ export default function OrbitalCatalogGlobe({
 
           vec3 dayRaw = texture2D(uDayMap, vUv).rgb;
           vec3 nightRaw = texture2D(uNightMap, vUv).rgb;
-          float cloudVal = texture2D(uCloudsMap, vUv).r;
+          float cloudVal = texture2D(uCloudsMap, vUv).r * uCloudFade;
           float isWater = texture2D(uWaterMask, vUv).r;
 
           // Rich orbital sapphire oceans + crisp high-contrast terrain
@@ -398,11 +394,88 @@ export default function OrbitalCatalogGlobe({
     });
     earthMatRef.current = earthMat;
 
-    const earthMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS, isMobile ? 56 : 96, isMobile ? 56 : 96),
-      earthMat,
+    const earthGeo = new THREE.SphereGeometry(
+      GLOBE_RADIUS,
+      tierProfile.tier === "lite" ? 64 : 96,
+      tierProfile.tier === "lite" ? 64 : 96,
     );
+    const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     scene.add(earthMesh);
+
+    // ── B2. Progressive Multi-Resolution HD Earth Satellite Tile Layer (z=4..12) ──
+    const hdTileLayer: HdEarthTileLayerHandle = createHdEarthTileLayer({
+      globeRadius: GLOBE_RADIUS,
+      maxAnisotropy: maxAniso,
+      baseTextureWidthPx: 4096,
+      maxCachedTiles: isMobile ? 56 : 112,
+      maxVisibleTiles: isMobile ? 28 : 44,
+      maxZoom: tierProfile.tier === "lite" ? 9 : 12,
+      nightMap: activeNightTex,
+      cloudsMap: activeCloudsTex,
+      sunDirection: initSunDir,
+      enableDayNight: showLighting,
+    });
+    scene.add(hdTileLayer.group);
+
+    // Progressive 8K base upgrade (gracefully stays on bundled 4K if offline / 4K-capped GPU)
+    if (canUse8k) {
+      texLoader.load(
+        "/textures/planets/earth_day_8k.webp",
+        (tex8k) => {
+          if (isDisposed) {
+            tex8k.dispose();
+            return;
+          }
+          configureColorTex(tex8k);
+          const prev = activeDayTex;
+          activeDayTex = tex8k;
+          ownedTextures.push(tex8k);
+          earthMat.uniforms.uDayMap.value = tex8k;
+          hdTileLayer.setBaseTextureWidthPx(8192);
+          prev.dispose();
+        },
+        undefined,
+        () => {},
+      );
+      texLoader.load(
+        "/textures/planets/earth_night_8k.webp",
+        (night8k) => {
+          if (isDisposed) {
+            night8k.dispose();
+            return;
+          }
+          configureColorTex(night8k);
+          const prev = activeNightTex;
+          activeNightTex = night8k;
+          ownedTextures.push(night8k);
+          earthMat.uniforms.uNightMap.value = night8k;
+          hdTileLayer.setBaseTextures(activeNightTex, activeCloudsTex);
+          prev.dispose();
+        },
+        undefined,
+        () => {},
+      );
+      if (!isCapacitorNative()) {
+        texLoader.load(
+          "/textures/planets/earth_clouds_8k.webp",
+          (clouds8k) => {
+            if (isDisposed) {
+              clouds8k.dispose();
+              return;
+            }
+            configureColorTex(clouds8k);
+            const prev = activeCloudsTex;
+            activeCloudsTex = clouds8k;
+            ownedTextures.push(clouds8k);
+            earthMat.uniforms.uCloudsMap.value = clouds8k;
+            hdTileLayer.setBaseTextures(activeNightTex, activeCloudsTex);
+            prev.dispose();
+          },
+          undefined,
+          () => {},
+        );
+      }
+    }
 
     // Subtle Outer Atmospheric Halo Rim
     const atmoMesh = new THREE.Mesh(
@@ -441,7 +514,7 @@ export default function OrbitalCatalogGlobe({
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uPixelRatio: { value: pixelRatio },
+        uPixelRatio: { value: effectivePixelRatio },
       },
       vertexShader: `
         attribute vec3 aColor;
@@ -634,8 +707,28 @@ export default function OrbitalCatalogGlobe({
         if (p >= 1) flyAnimRef.current = null;
       }
 
+      // Adaptive pan sensitivity & near plane as camera zooms close to Earth's surface
+      const camDist = camera.position.length();
+      const altRatio = Math.max(0.02, (camDist - GLOBE_RADIUS) / GLOBE_RADIUS);
+      controls.rotateSpeed = Math.max(0.12, Math.min(0.76, altRatio * 0.65));
+      const targetNear = Math.max(0.004, Math.min(0.08, (camDist - GLOBE_RADIUS) * 0.16));
+      if (Math.abs(camera.near - targetNear) > 0.001) {
+        camera.near = targetNear;
+        camera.updateProjectionMatrix();
+      }
+
       controls.update();
+
+      const tileStats = hdTileLayer.update(
+        camera,
+        container.clientHeight || height,
+        renderer.getPixelRatio(),
+        earthMat.uniforms.uSunDir.value as THREE.Vector3,
+        (earthMat.uniforms.uEnableDayNight.value as number) > 0.5,
+      );
+
       earthMat.uniforms.uCameraPos.value.copy(camera.position);
+      earthMat.uniforms.uCloudFade.value = tileStats.cloudFade;
 
       if (selRing.visible) {
         selRing.lookAt(camera.position);
@@ -659,12 +752,17 @@ export default function OrbitalCatalogGlobe({
     window.addEventListener("resize", onResize);
 
     return () => {
+      isDisposed = true;
       cancelAnimationFrame(rafId);
       controls.removeEventListener("start", onControlStart);
       dom.removeEventListener("pointerdown", onPointerDown);
       dom.removeEventListener("pointerup", onPointerUp);
       dom.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", onResize);
+      hdTileLayer.dispose();
+      earthGeo.dispose();
+      earthMat.dispose();
+      ownedTextures.forEach((t) => t.dispose());
       controls.dispose();
       renderer.dispose();
       if (dom.parentNode) dom.parentNode.removeChild(dom);

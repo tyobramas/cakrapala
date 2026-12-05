@@ -20,6 +20,11 @@ import { useRef, useEffect } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
+import { probeWebGLDeviceTier } from "@/lib/mobile/deviceTier";
+import {
+  createHdEarthTileLayer,
+  type HdEarthTileLayerHandle,
+} from "@/lib/earth/hdEarthTiles";
 
 export interface OrbitPoint {
   lat: number;
@@ -196,31 +201,32 @@ export default function CesiumISSGlobe({
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.01, 1000);
     camera.position.set(0, 1.8, 4.6);
     cameraRef.current = camera;
 
-    // Renderer with ACES Filmic Tone Mapping
+    // Renderer with ACES Filmic Tone Mapping & real GPU tier probing
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
       powerPreference: "high-performance",
     });
+    const tierProfile = probeWebGLDeviceTier(renderer.getContext());
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierProfile.maxPixelRatio));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.22;
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // OrbitControls
+    // OrbitControls — allow orbital close-up down to ~180 km for HD tile inspection
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
-    controls.minDistance = 2.3;
+    controls.minDistance = GLOBE_RADIUS * 1.028;
     controls.maxDistance = 12.0;
     controls.rotateSpeed = 0.8;
-    controls.zoomSpeed = 1.0;
+    controls.zoomSpeed = 1.05;
     controlsRef.current = controls;
 
     const textureLoader = new THREE.TextureLoader();
@@ -238,32 +244,32 @@ export default function CesiumISSGlobe({
     const skyMesh = new THREE.Mesh(skyGeo, skyMat);
     scene.add(skyMesh);
 
-    // ── 3. Photorealistic Earth (fast 2K bundled NASA maps on mobile, 8K on desktop) ──
+    // ── 3. Photorealistic HD Earth (instant offline 4K + progressive 8K + zoom HD tiles) ──
     const isMobileGlobe = isCapacitorNative() || width < 1024;
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), isMobileGlobe ? 4 : 8);
-    const dayMap = textureLoader.load(
-      isMobileGlobe ? "/textures/planets/earth.jpg" : "/textures/planets/earth_day_8k.webp",
-    );
-    dayMap.colorSpace = THREE.SRGBColorSpace;
-    dayMap.anisotropy = maxAniso;
+    const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
+    const canUse8k = maxTexSize >= 8192 && tierProfile.tier !== "lite";
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), tierProfile.tier === "lite" ? 4 : 8);
 
+    const configureColorTex = (t: THREE.Texture) => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = maxAniso;
+      return t;
+    };
+
+    const ownedTextures: THREE.Texture[] = [];
+    let isDisposed = false;
+
+    // Guaranteed offline-bundled 4K base textures (4x sharper than legacy 2K earth.jpg!)
+    let activeDayMap = configureColorTex(textureLoader.load("/textures/planets/earth_day_4k.webp"));
+    let activeNightMap = configureColorTex(textureLoader.load("/textures/planets/earth_night_4k.webp"));
+    let activeCloudsMap = configureColorTex(textureLoader.load("/textures/planets/earth_clouds_4k.webp"));
     const waterMaskMap = textureLoader.load("/textures/planets/earth_water_mask.png");
-    const nightMap = textureLoader.load(
-      isMobileGlobe ? "/textures/planets/earth_night.jpg" : "/textures/planets/earth_night_8k.webp",
-    );
-    nightMap.colorSpace = THREE.SRGBColorSpace;
-    nightMap.anisotropy = maxAniso;
-
-    const cloudsMap = textureLoader.load(
-      isMobileGlobe ? "/textures/planets/earth_clouds_2k.webp" : "/textures/planets/earth_clouds_8k.webp",
-    );
-    cloudsMap.colorSpace = THREE.SRGBColorSpace;
-    cloudsMap.anisotropy = maxAniso;
+    ownedTextures.push(milkyWayTex, activeDayMap, activeNightMap, activeCloudsMap, waterMaskMap);
 
     const earthGeo = new THREE.SphereGeometry(
       GLOBE_RADIUS,
-      isMobileGlobe ? 56 : 96,
-      isMobileGlobe ? 56 : 96,
+      tierProfile.tier === "lite" ? 64 : 96,
+      tierProfile.tier === "lite" ? 64 : 96,
     );
 
     // Exact real-time VSOP87 subsolar vector in Earth-Fixed coordinates
@@ -277,12 +283,13 @@ export default function CesiumISSGlobe({
     // Physically-inspired Real-Time Day / Golden Twilight / Night City Lights Shader
     const earthMat = new THREE.ShaderMaterial({
       uniforms: {
-        dayTexture: { value: dayMap },
+        dayTexture: { value: activeDayMap },
         waterMaskTexture: { value: waterMaskMap },
-        nightTexture: { value: nightMap },
-        cloudsTexture: { value: cloudsMap },
+        nightTexture: { value: activeNightMap },
+        cloudsTexture: { value: activeCloudsMap },
         sunDirection: { value: sunDir },
         uCameraPosition: { value: camera.position.clone() },
+        uCloudFade: { value: 1.0 },
       },
       vertexShader: `
         uniform vec3 uCameraPosition;
@@ -307,6 +314,7 @@ export default function CesiumISSGlobe({
         uniform sampler2D nightTexture;
         uniform sampler2D cloudsTexture;
         uniform vec3 sunDirection;
+        uniform float uCloudFade;
 
         varying vec3 vWorldNormal;
         varying vec3 vWorldPosition;
@@ -321,7 +329,7 @@ export default function CesiumISSGlobe({
           vec3 daySample = texture2D(dayTexture, vUv).rgb;
           float isWater = texture2D(waterMaskTexture, vUv).r;
           vec3 nightSample = texture2D(nightTexture, vUv).rgb;
-          float cloudVal = texture2D(cloudsTexture, vUv).r;
+          float cloudVal = texture2D(cloudsTexture, vUv).r * uCloudFade;
 
           // Rich sunlit oceans + crisp natural terrain
           vec3 oceanDeep = vec3(0.015, 0.095, 0.28);
@@ -370,6 +378,83 @@ export default function CesiumISSGlobe({
 
     const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     scene.add(earthMesh);
+
+    // ── 3B. Progressive Multi-Resolution HD Earth Satellite Tile Layer (z=4..12) ──
+    const hdTileLayer: HdEarthTileLayerHandle = createHdEarthTileLayer({
+      globeRadius: GLOBE_RADIUS,
+      maxAnisotropy: maxAniso,
+      baseTextureWidthPx: 4096,
+      maxCachedTiles: isMobileGlobe ? 56 : 112,
+      maxVisibleTiles: isMobileGlobe ? 28 : 44,
+      maxZoom: tierProfile.tier === "lite" ? 9 : 12,
+      nightMap: activeNightMap,
+      cloudsMap: activeCloudsMap,
+      sunDirection: sunDir,
+      enableDayNight: true,
+    });
+    scene.add(hdTileLayer.group);
+
+    // Progressive 8K base upgrade (gracefully stays on 4K if offline or 4K-capped GPU)
+    if (canUse8k) {
+      textureLoader.load(
+        "/textures/planets/earth_day_8k.webp",
+        (tex8k) => {
+          if (isDisposed) {
+            tex8k.dispose();
+            return;
+          }
+          configureColorTex(tex8k);
+          const prev = activeDayMap;
+          activeDayMap = tex8k;
+          ownedTextures.push(tex8k);
+          earthMat.uniforms.dayTexture.value = tex8k;
+          hdTileLayer.setBaseTextureWidthPx(8192);
+          prev.dispose();
+        },
+        undefined,
+        () => {
+          // Offline / missing 8K pack -> bundled 4K base stays active seamlessly
+        },
+      );
+      textureLoader.load(
+        "/textures/planets/earth_night_8k.webp",
+        (night8k) => {
+          if (isDisposed) {
+            night8k.dispose();
+            return;
+          }
+          configureColorTex(night8k);
+          const prev = activeNightMap;
+          activeNightMap = night8k;
+          ownedTextures.push(night8k);
+          earthMat.uniforms.nightTexture.value = night8k;
+          hdTileLayer.setBaseTextures(activeNightMap, activeCloudsMap);
+          prev.dispose();
+        },
+        undefined,
+        () => {},
+      );
+      if (!isCapacitorNative()) {
+        textureLoader.load(
+          "/textures/planets/earth_clouds_8k.webp",
+          (clouds8k) => {
+            if (isDisposed) {
+              clouds8k.dispose();
+              return;
+            }
+            configureColorTex(clouds8k);
+            const prev = activeCloudsMap;
+            activeCloudsMap = clouds8k;
+            ownedTextures.push(clouds8k);
+            earthMat.uniforms.cloudsTexture.value = clouds8k;
+            hdTileLayer.setBaseTextures(activeNightMap, activeCloudsMap);
+            prev.dispose();
+          },
+          undefined,
+          () => {},
+        );
+      }
+    }
 
     // ── 4. Active Satellite 3D Entity & Billboard ─────────────────────────────
     const satGroup = new THREE.Group();
@@ -498,12 +583,33 @@ export default function CesiumISSGlobe({
         satGlowRef.current.lookAt(camera.position);
       }
 
-      // Sync camera position uniform
-      if (earthMatRef.current) {
-        earthMatRef.current.uniforms.uCameraPosition.value.copy(camera.position);
+      // Adaptive pan sensitivity & near plane as camera zooms close to Earth's surface
+      const camDist = camera.position.length();
+      const altRatio = Math.max(0.02, (camDist - GLOBE_RADIUS) / GLOBE_RADIUS);
+      controls.rotateSpeed = Math.max(0.12, Math.min(0.85, altRatio * 0.72));
+      const targetNear = Math.max(0.004, Math.min(0.1, (camDist - GLOBE_RADIUS) * 0.18));
+      if (Math.abs(camera.near - targetNear) > 0.001) {
+        camera.near = targetNear;
+        camera.updateProjectionMatrix();
       }
 
       controls.update();
+
+      // Update Multi-Resolution HD Earth Satellite Tiles & close-up cloud fade
+      const tileStats = hdTileLayer.update(
+        camera,
+        container.clientHeight || height,
+        renderer.getPixelRatio(),
+        earthMat.uniforms.sunDirection.value as THREE.Vector3,
+        true,
+      );
+
+      // Sync camera position & altitude cloud fade uniforms
+      if (earthMatRef.current) {
+        earthMatRef.current.uniforms.uCameraPosition.value.copy(camera.position);
+        earthMatRef.current.uniforms.uCloudFade.value = tileStats.cloudFade;
+      }
+
       renderer.render(scene, camera);
     };
     animate();
@@ -520,8 +626,15 @@ export default function CesiumISSGlobe({
     window.addEventListener("resize", handleResize);
 
     return () => {
+      isDisposed = true;
       cancelAnimationFrame(animId);
       window.removeEventListener("resize", handleResize);
+      hdTileLayer.dispose();
+      earthGeo.dispose();
+      earthMat.dispose();
+      skyGeo.dispose();
+      skyMat.dispose();
+      ownedTextures.forEach((t) => t.dispose());
       controls.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {

@@ -327,19 +327,66 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+interface CachedHomeSnapshot {
+  dataUrl: string;
+  inMenu: boolean;
+}
+
+const SNAPSHOT_STORAGE_KEY = "bumantara:home-snapshot-v1";
+const phase1BlobCache = new Map<string, Blob>();
+let memoryHomeSnapshot: CachedHomeSnapshot | null = null;
+
+function readCachedHomeSnapshot(): CachedHomeSnapshot | null {
+  if (memoryHomeSnapshot) return memoryHomeSnapshot;
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedHomeSnapshot>;
+    if (typeof parsed.dataUrl === "string" && parsed.dataUrl.startsWith("data:image/")) {
+      memoryHomeSnapshot = {
+        dataUrl: parsed.dataUrl,
+        inMenu: Boolean(parsed.inMenu),
+      };
+      return memoryHomeSnapshot;
+    }
+  } catch {
+    // Ignore storage access errors in restricted WebViews
+  }
+  return null;
+}
+
+function writeCachedHomeSnapshot(snapshot: CachedHomeSnapshot): void {
+  memoryHomeSnapshot = snapshot;
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Session storage quota is optional; in-memory snapshot remains active
+  }
+}
+
 /**
  * Decodes texture off the main thread via createImageBitmap when available,
- * capping cleanly to the GPU's safe texture budget (native 8K on modern GPUs, 4K on constrained GPUs).
+ * reusing cached compressed blobs for bundled Phase-1 textures so returning to Home
+ * skips all asset bridge fetches and decodes in a fraction of the time.
  */
 async function loadDecodedTexture(
   src: string,
   maxDim: number,
+  cacheCompressedBlob = false,
 ): Promise<{ source: DecodedTextureSource; close?: () => void }> {
   if (typeof window !== "undefined" && typeof window.createImageBitmap === "function") {
     try {
-      const res = await fetch(src);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
+      let blob = cacheCompressedBlob ? phase1BlobCache.get(src) : undefined;
+      if (!blob) {
+        const res = await fetch(src);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        blob = await res.blob();
+        if (cacheCompressedBlob) {
+          phase1BlobCache.set(src, blob);
+        }
+      }
       const fullBitmap = await window.createImageBitmap(blob);
       if (fullBitmap.width <= maxDim && fullBitmap.height <= maxDim) {
         return { source: fullBitmap, close: () => fullBitmap.close() };
@@ -507,6 +554,15 @@ export default function MenuEarth({
 }: MenuEarthProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
+  const [backdropHidden, setBackdropHidden] = useState(false);
+  // Instant Frame-0 backdrop snapshot when returning to Home from another menu (0ms black flash!)
+  const [backdropUrl] = useState<string | null>(() => readCachedHomeSnapshot()?.dataUrl ?? null);
+
+  useEffect(() => {
+    if (!ready || !backdropUrl) return;
+    const t = window.setTimeout(() => setBackdropHidden(true), 240);
+    return () => window.clearTimeout(t);
+  }, [ready, backdropUrl]);
 
   const propsRef = useRef({ observerLatDeg, observerLonDeg, inMenu, onSceneReady });
   useEffect(() => {
@@ -610,6 +666,10 @@ export default function MenuEarth({
     let transFrom = menuMix;
     let transStartMs = 0;
     let revealStartMs = 0;
+    // Skip artificial 640ms dark reveal when returning to Home (matches cached snapshot pixel-for-pixel)
+    const skipInitialReveal = Boolean(readCachedHomeSnapshot()) || propsRef.current.inMenu;
+    let lastSnapshotInMenu: boolean | null = null;
+    let lastSnapshotCaptureMs = 0;
     let curLat = propsRef.current.observerLatDeg;
     let curLon = propsRef.current.observerLonDeg;
 
@@ -651,15 +711,14 @@ export default function MenuEarth({
     syncSize();
     window.addEventListener("resize", syncSize);
 
-    // PHASE 1 (Instant Crisp 4K Boot, ~200–280ms): Razor-sharp 4K WebP masters paint Frame 0 BEFORE Splash lifts
-    // (Zero black screen AND zero blurry 2K-to-8K pop!)
+    // PHASE 1 (Instant Crisp 4K Boot): Cached compressed blobs skip bridge fetches on return to Home
     const bootMaxDim = Math.min(gpuMaxTex, 4096);
     void Promise.all([
-      loadDecodedTexture("/textures/planets/earth_day_4k.webp", bootMaxDim),
-      loadDecodedTexture("/textures/planets/earth_night_4k.webp", bootMaxDim),
-      loadDecodedTexture("/textures/planets/earth_clouds_4k.webp", bootMaxDim),
-      loadDecodedTexture("/textures/planets/earth_water_mask.png", maskMaxDim),
-      loadDecodedTexture("/textures/milkyway_4k.webp", bootMaxDim),
+      loadDecodedTexture("/textures/planets/earth_day_4k.webp", bootMaxDim, true),
+      loadDecodedTexture("/textures/planets/earth_night_4k.webp", bootMaxDim, true),
+      loadDecodedTexture("/textures/planets/earth_clouds_4k.webp", bootMaxDim, true),
+      loadDecodedTexture("/textures/planets/earth_water_mask.png", maskMaxDim, true),
+      loadDecodedTexture("/textures/milkyway_4k.webp", bootMaxDim, true),
     ])
       .then((fastLoaded) => {
         if (disposed) {
@@ -704,9 +763,10 @@ export default function MenuEarth({
             }
           }
 
-          const revealRaw = reducedMotion
-            ? 1
-            : Math.min(1, Math.max(0, (nowPerf - revealStartMs) / SPLASH_REVEAL_MS));
+          const revealRaw =
+            reducedMotion || skipInitialReveal
+              ? 1
+              : Math.min(1, Math.max(0, (nowPerf - revealStartMs) / SPLASH_REVEAL_MS));
           const reveal = easeOutPrestige(revealRaw);
           const revealAnimating = revealRaw < 1;
 
@@ -775,6 +835,26 @@ export default function MenuEarth({
           gl.uniform1f(uNightIs8k, nightIs8k);
 
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          // Capture lightweight JPEG snapshot right after settled draw so returning to Home has 0ms black flash
+          const settledInMenu = menuMix > 0.5;
+          if (
+            !menuAnimating &&
+            !revealAnimating &&
+            !geoAnimating &&
+            (lastSnapshotInMenu !== settledInMenu || nowPerf - lastSnapshotCaptureMs > 20_000)
+          ) {
+            lastSnapshotInMenu = settledInMenu;
+            lastSnapshotCaptureMs = nowPerf;
+            try {
+              const snap = canvas.toDataURL("image/jpeg", 0.84);
+              if (snap.startsWith("data:image/")) {
+                writeCachedHomeSnapshot({ dataUrl: snap, inMenu: settledInMenu });
+              }
+            } catch {
+              // Ignore if canvas export is unavailable
+            }
+          }
         };
 
         // Paint Frame 0 immediately so Android Splash dissolves straight onto live Milky Way & Earth (0ms black gap!)
@@ -869,9 +949,19 @@ export default function MenuEarth({
       className="pointer-events-none absolute inset-0 overflow-hidden bg-[#000104]"
       aria-hidden="true"
     >
+      {/* Zero-flash cached Milky Way + Earth snapshot (0 MB GPU VRAM) kept opaque under fading live WebGL */}
+      {backdropUrl && !backdropHidden && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={backdropUrl}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-100"
+        />
+      )}
       <canvas
         ref={canvasRef}
-        className={`block h-full w-full transition-opacity duration-150 ease-out motion-reduce:transition-none ${
+        className={`relative block h-full w-full transition-opacity duration-200 ease-out motion-reduce:transition-none ${
           ready ? "opacity-100" : "opacity-0"
         }`}
       />
