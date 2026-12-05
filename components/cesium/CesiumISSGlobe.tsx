@@ -25,6 +25,7 @@ import {
   createHdEarthTileLayer,
   type HdEarthTileLayerHandle,
 } from "@/lib/earth/hdEarthTiles";
+import { resolveSatelliteSpritePath } from "@/lib/satellites/satelliteCatalog";
 
 export interface OrbitPoint {
   lat: number;
@@ -110,7 +111,7 @@ function computeFootprintPoints(
 export default function CesiumISSGlobe({
   satelliteId = "iss",
   satelliteName = "ISS (ZARYA)",
-  iconSvg = "/textures/satellites/iss.svg",
+  iconSvg = "/textures/satellites/iss.webp",
   themeColor = "#00f0ff",
   latitude,
   longitude,
@@ -132,6 +133,7 @@ export default function CesiumISSGlobe({
   const earthMatRef = useRef<THREE.ShaderMaterial | null>(null);
   const satGroupRef = useRef<THREE.Group | null>(null);
   const satSpriteRef = useRef<THREE.Sprite | null>(null);
+  const loadedIconSrcRef = useRef<string>("");
   const satGlowRef = useRef<THREE.Mesh | null>(null);
   const satConnectorRef = useRef<THREE.Line | null>(null);
   const pastLineRef = useRef<THREE.Line | null>(null);
@@ -456,41 +458,51 @@ export default function CesiumISSGlobe({
       }
     }
 
-    // ── 4. Active Satellite 3D Entity & Billboard ─────────────────────────────
+    // ── 4. Active Satellite 3D Entity & Photorealistic Spacecraft Billboard ───
     const satGroup = new THREE.Group();
     scene.add(satGroup);
     satGroupRef.current = satGroup;
 
-    // Glowing Radar Ping Ring around Satellite
-    const satPingGeo = new THREE.RingGeometry(0.04, 0.07, 32);
+    // Refined aerospace hairline orbital target ring (never obscures the spacecraft silhouette)
+    const satPingGeo = new THREE.RingGeometry(0.048, 0.0525, 48);
     const satPingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(themeColor || "#00f0ff"),
+      color: new THREE.Color(themeColor || "#e8c682"),
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.44,
+      depthWrite: false,
     });
     const satGlow = new THREE.Mesh(satPingGeo, satPingMat);
     satGroup.add(satGlow);
     satGlowRef.current = satGlow;
 
-    // Satellite Center Core Dot
-    const coreGeo = new THREE.SphereGeometry(0.025, 16, 16);
+    // Subtle pinpoint orbital node anchor at exact SGP4 Cartesian coordinate
+    const coreGeo = new THREE.SphereGeometry(0.0075, 12, 12);
     const coreMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color("#ffffff"),
+      color: new THREE.Color("#f6e4bc"),
+      transparent: true,
+      opacity: 0.85,
     });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     satGroup.add(coreMesh);
 
-    // Satellite Icon Billboard Sprite
-    const spriteTex = textureLoader.load(iconSvg || "/textures/satellites/iss.svg");
+    // Photorealistic 1:1 Square Spacecraft Sprite (centered cleanly over exact orbital position)
+    const initialIconSrc =
+      iconSvg || resolveSatelliteSpritePath({ id: satelliteId, name: satelliteName });
+    loadedIconSrcRef.current = initialIconSrc;
+    const spriteTex = textureLoader.load(initialIconSrc);
+    spriteTex.colorSpace = THREE.SRGBColorSpace;
+    spriteTex.anisotropy = maxAniso;
+    ownedTextures.push(spriteTex);
     const spriteMat = new THREE.SpriteMaterial({
       map: spriteTex,
       transparent: true,
       depthTest: false,
     });
     const satSprite = new THREE.Sprite(spriteMat);
-    satSprite.scale.set(0.32, 0.20, 1);
-    satSprite.position.set(0, 0.09, 0);
+    satSprite.scale.set(0.32, 0.32, 1);
+    satSprite.position.set(0, 0, 0);
+    satSprite.renderOrder = 20;
     satGroup.add(satSprite);
     satSpriteRef.current = satSprite;
 
@@ -577,10 +589,18 @@ export default function CesiumISSGlobe({
 
       // Pulse Satellite radar ring
       pulseAngle += 0.04;
-      if (satGlowRef.current) {
-        const scale = 1.0 + Math.sin(pulseAngle) * 0.22;
-        satGlowRef.current.scale.set(scale, scale, 1);
+      if (satGlowRef.current && satGroupRef.current) {
+        const satDist = camera.position.distanceTo(satGroupRef.current.position);
+        const pulse = 1.0 + Math.sin(pulseAngle) * 0.14;
+        const ringScale = Math.max(0.55, Math.min(2.4, satDist * 0.44)) * pulse;
+        satGlowRef.current.scale.set(ringScale, ringScale, 1);
         satGlowRef.current.lookAt(camera.position);
+
+        if (satSpriteRef.current) {
+          // Maintain crisp, undistorted 1:1 photorealistic spacecraft silhouette at every zoom depth
+          const spriteSize = Math.max(0.11, Math.min(0.42, satDist * 0.072));
+          satSpriteRef.current.scale.set(spriteSize, spriteSize, 1);
+        }
       }
 
       // Adaptive pan sensitivity & near plane as camera zooms close to Earth's surface
@@ -663,12 +683,22 @@ export default function CesiumISSGlobe({
       }
     }
 
-    // Update Satellite Icon Texture if satellite changed
-    if (satSpriteRef.current) {
+    // Update Satellite Icon Texture ONLY when selected spacecraft changes (avoids 1Hz reload churn)
+    const nextIconSrc =
+      iconSvg || resolveSatelliteSpritePath({ id: satelliteId, name: satelliteName });
+    if (satSpriteRef.current && loadedIconSrcRef.current !== nextIconSrc) {
+      loadedIconSrcRef.current = nextIconSrc;
       const loader = new THREE.TextureLoader();
-      loader.load(iconSvg || "/textures/satellites/iss.svg", (tex) => {
+      loader.load(nextIconSrc, (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace;
-        if (satSpriteRef.current) satSpriteRef.current.material.map = tex;
+        if (satSpriteRef.current) {
+          const prev = satSpriteRef.current.material.map;
+          satSpriteRef.current.material.map = tex;
+          satSpriteRef.current.material.needsUpdate = true;
+          if (prev) prev.dispose();
+        } else {
+          tex.dispose();
+        }
       });
     }
 

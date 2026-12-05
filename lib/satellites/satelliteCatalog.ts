@@ -40,7 +40,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 92.68,
     avgAltitudeKm: 420,
     description: "The premier microgravity laboratory and permanently crewed multinational habitat in low Earth orbit.",
-    iconSvg: "/textures/satellites/iss.svg",
+    iconSvg: "/textures/satellites/iss.webp",
     themeColor: "#00f0ff",
     defaultTle: {
       line1: "1 25544U 98067A   26054.54203704  .00014238  00000+0  25316-3 0  9993",
@@ -61,7 +61,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 92.18,
     avgAltitudeKm: 390,
     description: "T-shaped modular space station composed of Tianhe core module and Wentian & Mengtian scientific laboratories.",
-    iconSvg: "/textures/satellites/tiangong.svg",
+    iconSvg: "/textures/satellites/tiangong.webp",
     themeColor: "#f59e0b",
     defaultTle: {
       line1: "1 48274U 21035A   26054.55011867  .00021319  00000+0  25687-3 0  9997",
@@ -82,7 +82,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 95.23,
     avgAltitudeKm: 535,
     description: "Legendary 2.4-meter aperture ultraviolet, optical, and near-infrared telescope that revolutionized modern astrophysics.",
-    iconSvg: "/textures/satellites/hubble.svg",
+    iconSvg: "/textures/satellites/hubble.webp",
     themeColor: "#818cf8",
     defaultTle: {
       line1: "1 20580U 90037B   26054.51234567  .00001234  00000+0  34521-4 0  9992",
@@ -103,7 +103,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 101.9,
     avgAltitudeKm: 850,
     description: "Sun-synchronous polar operational environmental satellite monitoring global weather, sea temperatures, and cloud formations.",
-    iconSvg: "/textures/satellites/noaa.svg",
+    iconSvg: "/textures/satellites/noaa.webp",
     themeColor: "#10b981",
     defaultTle: {
       line1: "1 33591U 09005A   26054.50123456  .00000123  00000+0  78901-4 0  9994",
@@ -124,7 +124,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 98.88,
     avgAltitudeKm: 705,
     description: "NASA's flagship Earth Observing System spacecraft carrying MODIS, ASTER, CERES, and MISR environmental sensors.",
-    iconSvg: "/textures/satellites/terra.svg",
+    iconSvg: "/textures/satellites/terra.webp",
     themeColor: "#38bdf8",
     defaultTle: {
       line1: "1 25994U 99068A   26054.49876543  .00000234  00000+0  56789-4 0  9991",
@@ -145,7 +145,7 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     periodMin: 95.6,
     avgAltitudeKm: 550,
     description: "SpaceX low Earth orbit broadband communication satellite with phased array antennas and krypton ion propulsion.",
-    iconSvg: "/textures/satellites/starlink.svg",
+    iconSvg: "/textures/satellites/starlink.webp",
     themeColor: "#38bdf8",
     defaultTle: {
       line1: "1 53883U 22119A   26054.48765432  .00005432  00000+0  12345-3 0  9996",
@@ -153,6 +153,37 @@ export const SATELLITE_CATALOG: SatelliteInfo[] = [
     },
   },
 ];
+
+export const DEFAULT_SMALLSAT_SPRITE = "/textures/satellites/smallsat.webp";
+
+/**
+ * Resolves the authentic photorealistic spacecraft sprite path for any tracked satellite
+ * using NORAD ID, catalog ID, or spacecraft family name, falling back cleanly to the
+ * photorealistic SmallSat sprite for smaller/other satellites.
+ */
+export function resolveSatelliteSpritePath(input: {
+  noradId?: number | null;
+  id?: string | null;
+  name?: string | null;
+}): string {
+  const norad = input.noradId ?? 0;
+  if (norad === 25544) return "/textures/satellites/iss.webp";
+  if (norad === 48274) return "/textures/satellites/tiangong.webp";
+  if (norad === 20580) return "/textures/satellites/hubble.webp";
+  if (norad === 25994) return "/textures/satellites/terra.webp";
+
+  const key = `${input.id ?? ""} ${input.name ?? ""}`.toUpperCase();
+  if (/\bISS\b|ZARYA/.test(key)) return "/textures/satellites/iss.webp";
+  if (/TIANGONG|TIANHE|WENTIAN|MENGTIAN|\bCSS\b/.test(key)) {
+    return "/textures/satellites/tiangong.webp";
+  }
+  if (/HUBBLE|\bHST\b/.test(key)) return "/textures/satellites/hubble.webp";
+  if (/NOAA|JPSS|SUOMI/.test(key)) return "/textures/satellites/noaa.webp";
+  if (/\bTERRA\b|EOS[\s-]*AM/.test(key)) return "/textures/satellites/terra.webp";
+  if (/STARLINK/.test(key)) return "/textures/satellites/starlink.webp";
+
+  return DEFAULT_SMALLSAT_SPRITE;
+}
 
 export function getSatelliteById(id: string): SatelliteInfo {
   const found = SATELLITE_CATALOG.find(

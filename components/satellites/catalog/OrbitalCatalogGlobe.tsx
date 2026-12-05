@@ -24,6 +24,7 @@ import {
   createHdEarthTileLayer,
   type HdEarthTileLayerHandle,
 } from "@/lib/earth/hdEarthTiles";
+import { resolveSatelliteSpritePath } from "@/lib/satellites/satelliteCatalog";
 
 export type OrbitalRegimeFilter = "all" | "leo" | "meo" | "geo";
 
@@ -114,6 +115,8 @@ export default function OrbitalCatalogGlobe({
   const satCountRef = useRef<number>(0);
   const orbitLineRef = useRef<THREE.Line | null>(null);
   const selectedRingRef = useRef<THREE.Mesh | null>(null);
+  const selectedSpriteRef = useRef<THREE.Sprite | null>(null);
+  const selectedSpriteSrcRef = useRef<string>("");
 
   // Visible satellite picking index (updated whenever positions/filters change — zero per-move GC)
   const visibleSatMetaRef = useRef<
@@ -564,20 +567,31 @@ export default function OrbitalCatalogGlobe({
     satPoints.renderOrder = 10;
     scene.add(satPoints);
 
-    // ── D. Selected Satellite Precision Selection Ring + Glowing 3D Orbit Track ──
-    const selRingGeo = new THREE.RingGeometry(0.055, 0.075, 36);
+    // ── D. Selected Satellite Precision Hairline Ring + Photorealistic 3D Sprite + Orbit Track ──
+    const selRingGeo = new THREE.RingGeometry(0.058, 0.063, 48);
     const selRingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color("#38bdf8"),
+      color: new THREE.Color("#e8c682"),
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.52,
       depthTest: false,
+      depthWrite: false,
     });
     const selRing = new THREE.Mesh(selRingGeo, selRingMat);
     selRing.visible = false;
     selRing.renderOrder = 14;
     scene.add(selRing);
     selectedRingRef.current = selRing;
+
+    const selSpriteMat = new THREE.SpriteMaterial({
+      transparent: true,
+      depthTest: false,
+    });
+    const selSprite = new THREE.Sprite(selSpriteMat);
+    selSprite.visible = false;
+    selSprite.renderOrder = 22;
+    scene.add(selSprite);
+    selectedSpriteRef.current = selSprite;
 
     const orbitLineGeo = new THREE.BufferGeometry();
     const orbitLineMat = new THREE.LineBasicMaterial({
@@ -732,9 +746,14 @@ export default function OrbitalCatalogGlobe({
 
       if (selRing.visible) {
         selRing.lookAt(camera.position);
-        const pulse = 1.0 + Math.sin(now * 0.005) * 0.14;
-        const distScale = Math.max(0.55, camera.position.distanceTo(selRing.position) * 0.14);
+        const pulse = 1.0 + Math.sin(now * 0.005) * 0.12;
+        const satDist = camera.position.distanceTo(selRing.position);
+        const distScale = Math.max(0.55, satDist * 0.14);
         selRing.scale.setScalar(pulse * distScale);
+        if (selSprite.visible) {
+          const spSize = Math.max(0.11, Math.min(0.46, satDist * 0.068));
+          selSprite.scale.set(spSize, spSize, 1);
+        }
       }
 
       renderer.render(scene, camera);
@@ -762,6 +781,8 @@ export default function OrbitalCatalogGlobe({
       hdTileLayer.dispose();
       earthGeo.dispose();
       earthMat.dispose();
+      if (selSprite.material.map) selSprite.material.map.dispose();
+      selSprite.material.dispose();
       ownedTextures.forEach((t) => t.dispose());
       controls.dispose();
       renderer.dispose();
@@ -772,6 +793,8 @@ export default function OrbitalCatalogGlobe({
       satGeomRef.current = null;
       orbitLineRef.current = null;
       selectedRingRef.current = null;
+      selectedSpriteRef.current = null;
+      selectedSpriteSrcRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -859,6 +882,35 @@ export default function OrbitalCatalogGlobe({
         selectedRingRef.current.visible = true;
       } else {
         selectedRingRef.current.visible = false;
+      }
+    }
+
+    if (selectedSpriteRef.current) {
+      if (selectedPos && selectedNoradId) {
+        selectedSpriteRef.current.position.copy(selectedPos);
+        selectedSpriteRef.current.visible = true;
+        const selSat = satellites.find((s) => s.NORAD_CAT_ID === selectedNoradId);
+        const targetSrc = resolveSatelliteSpritePath({
+          noradId: selectedNoradId,
+          name: selSat?.OBJECT_NAME ?? "",
+        });
+        if (selectedSpriteSrcRef.current !== targetSrc) {
+          selectedSpriteSrcRef.current = targetSrc;
+          const loader = new THREE.TextureLoader();
+          loader.load(targetSrc, (tex) => {
+            tex.colorSpace = THREE.SRGBColorSpace;
+            if (selectedSpriteRef.current) {
+              const prev = selectedSpriteRef.current.material.map;
+              selectedSpriteRef.current.material.map = tex;
+              selectedSpriteRef.current.material.needsUpdate = true;
+              if (prev) prev.dispose();
+            } else {
+              tex.dispose();
+            }
+          });
+        }
+      } else {
+        selectedSpriteRef.current.visible = false;
       }
     }
   }, [satellites, positionsEcfKm, valid, filterRegime, searchQuery, selectedNoradId]);

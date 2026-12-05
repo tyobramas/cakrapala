@@ -23,6 +23,10 @@ import type {
   SelectedSatellitePassArc,
   TopocentricSatellite,
 } from "@/lib/astronomy/topocentricSatellites";
+import {
+  DEFAULT_SMALLSAT_SPRITE,
+  resolveSatelliteSpritePath,
+} from "@/lib/satellites/satelliteCatalog";
 import type { TopocentricComet } from "@/lib/astronomy/topocentricComets";
 import type { TopocentricMeteorShower } from "@/lib/astronomy/topocentricMeteors";
 import type { TopocentricCneosFireball } from "@/lib/astronomy/cneosFireballs";
@@ -416,6 +420,34 @@ export default function SkyTelemetryPanel({
             </div>
           </div>
         )}
+
+        {target.type === "satellite" && target.satelliteInfo && (() => {
+          const satSpriteSrc = resolveSatelliteSpritePath({
+            noradId: target.satelliteInfo.noradId,
+            id: target.id,
+            name: target.satelliteInfo.name,
+          });
+          const isSmallSatRender = satSpriteSrc === DEFAULT_SMALLSAT_SPRITE;
+          return (
+            <div
+              className={`relative overflow-hidden border border-white/[0.1] bg-[radial-gradient(circle_at_50%_45%,rgba(14,34,62,0.78),rgba(2,6,18,0.98))] ${
+                prestigeMobile ? "rounded-2xl" : "rounded-xl"
+              }`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={satSpriteSrc}
+                alt={target.satelliteInfo.name}
+                className={`w-full ${prestigeMobile ? "h-28" : "h-36"} object-contain p-3 drop-shadow-[0_10px_24px_rgba(0,0,0,0.85)]`}
+              />
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-3 py-1.5 font-mono text-[9px] text-slate-300">
+                {isSmallSatRender
+                  ? `Orbital Class Render · ${target.satelliteInfo.categoryLabel}`
+                  : `Spacecraft Hardware Render · NORAD ${target.satelliteInfo.noradId}`}
+              </div>
+            </div>
+          );
+        })()}
 
         {target.type !== "moon" &&
           target.type !== "constellation" &&

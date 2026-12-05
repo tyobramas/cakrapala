@@ -77,6 +77,10 @@ import {
   computeTopocentricSatellites,
 } from "@/lib/astronomy/topocentricSatellites";
 import {
+  DEFAULT_SMALLSAT_SPRITE,
+  resolveSatelliteSpritePath,
+} from "@/lib/satellites/satelliteCatalog";
+import {
   EYEPIECE_OPTICAL_PRESETS,
   projectAngularSpanPx,
 } from "@/lib/astronomy/eyepieceFov";
@@ -2834,77 +2838,44 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       planetMeshes[id] = { mesh: pMesh, mat: pMat, baseSize: spec.size };
     }
 
-    // 9. Persistent Live Satellites Group (Crisp Tilted Spacecraft Icon Shader w/ Solar Panels + Glowing Core)
+    // 9. Persistent Live Satellites Group (Distinct Photorealistic Spacecraft Sprites:
+    // ISS, Tiangong, Hubble, NOAA, Terra, Starlink vs compact SmallSat silhouette)
     const satellitesGroup = new THREE.Group();
     skyWorldGroup.add(satellitesGroup);
-    const satPointsGeom = new THREE.BufferGeometry();
-    const satPointsMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      uniforms: {
-        uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
-        uVrZoom: vrZoomUniforms.uVrZoom,
-        uVrZoomAnchor: vrZoomUniforms.uVrZoomAnchor,
-      },
-      vertexShader: `
-        attribute vec3 aColor;
-        attribute float aSize;
-        varying vec3 vColor;
-        uniform float uPixelRatio;
-        uniform float uVrZoom;
-        uniform vec3 uVrZoomAnchor;
-        ${GLSL_MOBIUS_SKY_ZOOM}
-        void main() {
-          vColor = aColor;
-          vec3 pos = position;
-          if (uVrZoom > 1.0001) {
-            float r = length(pos);
-            if (r > 1.0) {
-              pos = mobiusZoomDir(pos / r, uVrZoomAnchor, uVrZoom) * r;
-            }
-          }
-          gl_PointSize = aSize * uPixelRatio;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vColor;
+    const satSpriteMatCache = new Map<string, { tex: THREE.Texture; mat: THREE.SpriteMaterial }>();
+    const satSpritePool: THREE.Sprite[] = [];
+    let lastSatVrNightTint = false;
 
-        // Signed distance to a rounded box
-        float sdRoundBox(vec2 p, vec2 b, float r) {
-          vec2 q = abs(p) - b + r;
-          return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-        }
+    const getSatSpriteMaterial = (spritePath: string): THREE.SpriteMaterial => {
+      const cached = satSpriteMatCache.get(spritePath);
+      if (cached) return cached.mat;
+      const tex = texLoader.load(spritePath);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      const isSmallSat = spritePath === DEFAULT_SMALLSAT_SPRITE;
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+        opacity: isSmallSat ? 0.88 : 1.0,
+      });
+      satSpriteMatCache.set(spritePath, { tex, mat });
+      return mat;
+    };
 
-        void main() {
-          vec2 uv = gl_PointCoord - vec2(0.5);
-          // Rotate 45 deg so solar panels span top-left to bottom-right cleanly
-          float c = 0.70710678;
-          vec2 p = vec2(uv.x * c + uv.y * c, -uv.x * c + uv.y * c);
-
-          // Central spacecraft bus (rounded diamond/square)
-          float dBus = sdRoundBox(p, vec2(0.115, 0.115), 0.032);
-          // Left & right solar panel wings separated cleanly from center bus
-          float dWingL = sdRoundBox(p - vec2(-0.275, 0.0), vec2(0.125, 0.068), 0.025);
-          float dWingR = sdRoundBox(p - vec2( 0.275, 0.0), vec2(0.125, 0.068), 0.025);
-          float dBody = min(dBus, min(dWingL, dWingR));
-
-          float shapeAlpha = smoothstep(0.022, -0.014, dBody);
-          // Soft outer glow around the spacecraft
-          float glow = exp(-max(dBody, 0.0) * 14.0) * 0.28;
-          float totalAlpha = clamp(max(shapeAlpha * 0.96, glow), 0.0, 1.0);
-          if (totalAlpha < 0.015) discard;
-
-          // Bright white circular core inside the central bus
-          float core = smoothstep(0.068, 0.028, length(p));
-          vec3 col = mix(vColor, vec3(1.0), core * 0.98);
-          gl_FragColor = vec4(col, totalAlpha);
-        }
-      `,
-    });
-    const satPoints = new THREE.Points(satPointsGeom, satPointsMat);
-    satPoints.frustumCulled = false;
-    satellitesGroup.add(satPoints);
+    const getSatBaseScale = (spritePath: string, isSelected: boolean): number => {
+      let base = 10.5; // Compact SmallSat silhouette — visibly smaller than flagship spacecraft
+      if (spritePath.endsWith("/iss.webp")) base = 27;
+      else if (spritePath.endsWith("/tiangong.webp")) base = 25;
+      else if (spritePath.endsWith("/hubble.webp")) base = 21.5;
+      else if (spritePath.endsWith("/noaa.webp") || spritePath.endsWith("/terra.webp")) base = 19;
+      else if (spritePath.endsWith("/starlink.webp")) base = 14.5;
+      if (isMobileSkyPrestige) base *= 0.88;
+      if (isSelected) base *= 1.32;
+      return base;
+    };
 
     const satTrailsGeom = new THREE.BufferGeometry();
     const satTrailsMat = new THREE.LineBasicMaterial({
@@ -3263,50 +3234,40 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         }
       }
 
-      // Update Live Satellites
+      // Update Live Satellites (Distinct photorealistic spacecraft sprites + orbital trails)
       satellitesGroup.visible = t.showSatellites;
       if (t.showSatellites && sats.satellites.length > 0) {
-        const satPos = new Float32Array(sats.satellites.length * 3);
-        const satCol = new Float32Array(sats.satellites.length * 3);
-        const satSizes = new Float32Array(sats.satellites.length);
         const trailPos: number[] = [];
-        const cTmp = new THREE.Color();
+
+        while (satSpritePool.length < sats.satellites.length) {
+          const spr = new THREE.Sprite(getSatSpriteMaterial(DEFAULT_SMALLSAT_SPRITE));
+          spr.frustumCulled = false;
+          spr.visible = false;
+          satellitesGroup.add(spr);
+          satSpritePool.push(spr);
+        }
 
         for (let i = 0; i < sats.satellites.length; i++) {
           const s = sats.satellites[i];
           const v = azAltToVec3(s.azimuthDeg, s.altitudeDeg, SATELLITE_LAYER_RADIUS);
-          satPos[i * 3] = v.x;
-          satPos[i * 3 + 1] = v.y;
-          satPos[i * 3 + 2] = v.z;
-          // Mobile Prestige: refined Satin Champagne-Gold & Starlight-Sapphire glints (zero neon green!)
-          const iconColor = isMobileSkyPrestige
-            ? s.category === "telescope"
-              ? "#b8dcff"
-              : s.category === "station"
-                ? "#f5deb3"
-                : "#d9c293"
-            : s.category === "telescope"
-              ? "#38bdf8"
-              : "#4ade80";
-          cTmp.set(iconColor);
-          satCol[i * 3] = cTmp.r;
-          satCol[i * 3 + 1] = cTmp.g;
-          satCol[i * 3 + 2] = cTmp.b;
-          satSizes[i] = isMobileSkyPrestige
-            ? s.category === "station"
-              ? 22
-              : s.category === "telescope"
-                ? 20
-                : sel?.id === s.id
-                  ? 22
-                  : 14
-            : s.category === "station"
-              ? 28
-              : s.category === "telescope"
-                ? 24
-                : sel?.id === s.id
-                  ? 26
-                  : 18;
+          const spritePath = resolveSatelliteSpritePath({
+            noradId: s.noradId,
+            id: s.id,
+            name: s.name,
+          });
+          const isFlagshipIcon = spritePath !== DEFAULT_SMALLSAT_SPRITE;
+          const isSelectedSat = sel?.id === s.id;
+          const baseScale = getSatBaseScale(spritePath, isSelectedSat);
+
+          const spr = satSpritePool[i];
+          const mat = getSatSpriteMaterial(spritePath);
+          if (spr.material !== mat) spr.material = mat;
+          spr.visible = true;
+          spr.renderOrder = isSelectedSat ? 18 : isFlagshipIcon ? 17 : 16;
+          spr.position.copy(v);
+          spr.scale.set(baseScale, baseScale, 1);
+          spr.userData.basePos = v.clone();
+          spr.userData.baseScale = baseScale;
 
           if (s.trail && s.trail.length >= 2) {
             for (let k = 0; k < s.trail.length - 1; k++) {
@@ -3317,10 +3278,14 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           }
         }
 
-        satPointsGeom.setAttribute("position", new THREE.BufferAttribute(satPos, 3));
-        satPointsGeom.setAttribute("aColor", new THREE.BufferAttribute(satCol, 3));
-        satPointsGeom.setAttribute("aSize", new THREE.BufferAttribute(satSizes, 1));
+        for (let i = sats.satellites.length; i < satSpritePool.length; i++) {
+          satSpritePool[i].visible = false;
+        }
         satTrailsGeom.setAttribute("position", new THREE.Float32BufferAttribute(trailPos, 3));
+      } else {
+        for (let i = 0; i < satSpritePool.length; i++) {
+          satSpritePool[i].visible = false;
+        }
       }
 
       // Update Stereoscopic VR 3D Comets (real JPL anti-solar tail billboards; shown only in VR)
@@ -3883,6 +3848,33 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         spr.scale.set(sc, sc, 1);
       });
 
+      for (let i = 0; i < satSpritePool.length; i++) {
+        const spr = satSpritePool[i];
+        if (!spr.visible) continue;
+        const bp = spr.userData.basePos as THREE.Vector3 | undefined;
+        const bs = spr.userData.baseScale as number | undefined;
+        if (!bp || !bs) continue;
+        if (zoom <= 1.001) {
+          spr.position.copy(bp);
+          spr.scale.set(bs, bs, 1);
+          continue;
+        }
+        const r = bp.length();
+        if (r < 1) continue;
+        const w = mobiusZoomUnitVec(
+          bp.x / r,
+          bp.y / r,
+          bp.z / r,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          zoom,
+        );
+        spr.position.set(w.x * r, w.y * r, w.z * r);
+        const sc = bs * Math.min(3.6, Math.max(0.5, w.scale));
+        spr.scale.set(sc, sc, 1);
+      }
+
       vrCometMeshMap.forEach((mesh) => {
         if (!mesh.visible) return;
         const headDir = mesh.userData.headDir as THREE.Vector3 | undefined;
@@ -3959,6 +3951,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         vrCometsGroup.visible = togglesRef.current.showComets;
         vrMeteorsGroup.visible = togglesRef.current.showMeteors;
         vrZoomUniforms.uVrNightVision.value = togglesRef.current.nightVision ? 1.0 : 0.0;
+        if (lastSatVrNightTint !== togglesRef.current.nightVision) {
+          lastSatVrNightTint = togglesRef.current.nightVision;
+          const tintHex = lastSatVrNightTint ? 0xff4433 : 0xffffff;
+          satSpriteMatCache.forEach(({ mat }) => mat.color.setHex(tintHex));
+        }
         const xrFrame = vrController.updateFrame();
         if (xrFrame) {
           camAzRef.current = xrFrame.azDeg;
@@ -3980,6 +3977,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       vrCometsGroup.visible = false;
       vrMeteorsGroup.visible = false;
       vrZoomUniforms.uVrNightVision.value = 0.0;
+      if (lastSatVrNightTint) {
+        lastSatVrNightTint = false;
+        satSpriteMatCache.forEach(({ mat }) => mat.color.setHex(0xffffff));
+      }
       if (wasVrZoomed) {
         vrZoomUniforms.uVrZoom.value = 1.0;
         applyVrZoomToBodiesAndNebulae(1.0, vrZoomUniforms.uVrZoomAnchor.value);
@@ -4005,6 +4006,20 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       // Update Three.js camera (Live Quaternion Gyro OR Classic Manual Az/Alt)
       camera.fov = camFovRef.current;
       camera.updateProjectionMatrix();
+      if (satellitesGroup.visible) {
+        // Sub-linear FOV scaling: crisp spacecraft proportions at wide sky (85°) while
+        // revealing sharper detail when zooming into eyepiece magnification (1°–15°).
+        const fovRatio = Math.tan(camera.fov * 0.5 * DEG2RAD) / Math.tan(30 * DEG2RAD);
+        const satFovScale = Math.pow(Math.max(0.02, fovRatio), 0.72);
+        for (let i = 0; i < satSpritePool.length; i++) {
+          const spr = satSpritePool[i];
+          if (!spr.visible) continue;
+          const bs = spr.userData.baseScale as number | undefined;
+          if (!bs) continue;
+          const sc = bs * satFovScale;
+          spr.scale.set(sc, sc, 1);
+        }
+      }
       if (gyroEnabledRef.current && gyroPoseRef.current) {
         const pose = gyroPoseRef.current;
         const q = pose.cameraQuaternion;
@@ -4362,7 +4377,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
               ? "#cfe4ff"
               : "#edd8ac"
             : sat.colorHex;
-          ctx.fillText(sat.name, p.x + 8, p.y);
+          const labelOffsetX =
+            sat.category === "station" ? 20 : sat.category === "telescope" ? 16 : 13;
+          ctx.fillText(sat.name, p.x + labelOffsetX, p.y);
         }
       }
 
@@ -4919,6 +4936,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           }
         });
       });
+      satSpriteMatCache.forEach(({ tex, mat }) => {
+        tex.dispose();
+        mat.dispose();
+      });
+      satTrailsGeom.dispose();
+      satTrailsMat.dispose();
       landscapeMesh.geometry.dispose();
       landscapeMat.dispose();
       renderer.dispose();

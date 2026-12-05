@@ -23,10 +23,10 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // ISS (ZARYA) - NORAD 25544
     25544: {
         noradId: 25544,
-        src: "/textures/satellites/iss.svg",
+        src: "/textures/satellites/iss.webp",
         alt: "International Space Station in Low Earth Orbit",
         mediaType: "artist-rendering",
-        sourceName: "NASA / Cakrapala Vector Archive",
+        sourceName: "NASA / Bumantara Photorealistic Archive",
         sourceUrl: "https://www.nasa.gov/mission_pages/station/main/index.html",
         credit: "NASA / International Space Station Program",
         license: "NASA Public Domain / Educational",
@@ -35,7 +35,7 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // HUBBLE SPACE TELESCOPE - NORAD 20580
     20580: {
         noradId: 20580,
-        src: "/textures/satellites/hubble.svg",
+        src: "/textures/satellites/hubble.webp",
         alt: "Hubble Space Telescope Optical Observatory",
         mediaType: "artist-rendering",
         sourceName: "NASA / ESA Hubble Science Archive",
@@ -47,10 +47,10 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // TIANGONG SPACE STATION (CSS) - NORAD 48274
     48274: {
         noradId: 48274,
-        src: "/textures/satellites/tiangong.svg",
+        src: "/textures/satellites/tiangong.webp",
         alt: "Tiangong Space Station Core and Lab Modules",
         mediaType: "artist-rendering",
-        sourceName: "CMSA / Cakrapala Vector Archive",
+        sourceName: "CMSA / Bumantara Photorealistic Archive",
         sourceUrl: "http://en.cmse.gov.cn/",
         credit: "China Manned Space Agency (CMSA)",
         license: "Informational / Educational Use",
@@ -59,7 +59,7 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // NOAA-19 - NORAD 33591
     33591: {
         noradId: 33591,
-        src: "/textures/satellites/noaa.svg",
+        src: "/textures/satellites/noaa.webp",
         alt: "NOAA-19 Polar Operational Environmental Satellite",
         mediaType: "artist-rendering",
         sourceName: "NOAA Satellite and Information Service",
@@ -71,7 +71,7 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // TERRA (EOS AM-1) - NORAD 25994
     25994: {
         noradId: 25994,
-        src: "/textures/satellites/terra.svg",
+        src: "/textures/satellites/terra.webp",
         alt: "Terra EOS Earth Observing System Spacecraft",
         mediaType: "artist-rendering",
         sourceName: "NASA Goddard Space Flight Center",
@@ -83,10 +83,10 @@ const VERIFIED_MEDIA_REGISTRY: Readonly<Record<number, SatelliteMediaRecord>> = 
     // STARLINK-53883 - NORAD 53883
     53883: {
         noradId: 53883,
-        src: "/textures/satellites/starlink.svg",
+        src: "/textures/satellites/starlink.webp",
         alt: "Starlink Megaconstellation Flat-Panel Satellite",
         mediaType: "artist-rendering",
-        sourceName: "SpaceX / Telecom Vector Archive",
+        sourceName: "SpaceX / Bumantara Photorealistic Archive",
         sourceUrl: "https://www.starlink.com",
         credit: "SpaceX Broadband Network",
         license: "Educational / Diagrammatic Use",

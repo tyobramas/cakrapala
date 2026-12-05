@@ -13,6 +13,7 @@ import {
 import type { SatelliteMediaRecord } from "@/lib/satellites/satelliteMedia";
 import type { SatcatObjectType } from "@/lib/satellites/satcatTypes";
 import type { SatelliteOwnerDisplay } from "@/lib/satellites/ownerMetadata";
+import { resolveSatelliteSpritePath } from "@/lib/satellites/satelliteCatalog";
 
 export interface SatelliteMediaCardProps {
     noradId: number;
@@ -48,6 +49,12 @@ export default function SatelliteMediaCard({
     const [imageFailed, setImageFailed] = useState(false);
 
     const hasValidImage = media && !imageFailed;
+    const upperType = (objectType ?? "UNK").toUpperCase();
+    const isPayloadOrUnknown = upperType === "PAY" || upperType === "PAYLOAD" || upperType === "UNK";
+    const representativeSrc =
+        !hasValidImage && isPayloadOrUnknown
+            ? resolveSatelliteSpritePath({ noradId, name: objectName })
+            : null;
 
     return (
         <div className="overflow-hidden rounded-xl border border-slate-800/80 bg-slate-950/70 shadow-inner">
@@ -73,6 +80,28 @@ export default function SatelliteMediaCard({
                                     ? "PHOTOGRAPH"
                                     : "ARTIST RENDERING"}
                             </span>
+                        </div>
+                    </div>
+                ) : representativeSrc ? (
+                    /* Photorealistic Representative Spacecraft Rendering for Non-Flagship Payloads */
+                    <div className="relative flex h-full w-full items-center justify-center p-4">
+                        <Image
+                            src={representativeSrc}
+                            alt={`${objectName} representative orbital spacecraft rendering`}
+                            fill
+                            sizes="(max-width: 640px) 100vw, 380px"
+                            className="object-contain p-3 transition-transform duration-500 hover:scale-105"
+                            priority={false}
+                        />
+                        <div className="absolute left-2.5 top-2.5 z-10 flex items-center gap-1.5 rounded-md border border-[#e8c682]/35 bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-[#f6e4bc] backdrop-blur-md">
+                            <span>ORBITAL CLASS RENDER</span>
+                        </div>
+                        <div className="absolute right-2.5 top-2.5 z-10 rounded border border-cyan-500/30 bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-cyan-300 backdrop-blur-md">
+                            {regime} ORBIT
+                        </div>
+                        <div className="absolute bottom-2 inset-x-3 z-10 flex items-center justify-between font-mono text-[9px] text-slate-300/90">
+                            <span className="truncate font-semibold text-white">{objectName}</span>
+                            <span className="shrink-0 text-slate-400">NORAD #{noradId}</span>
                         </div>
                     </div>
                 ) : (
