@@ -27,6 +27,7 @@ import {
   DEFAULT_SMALLSAT_SPRITE,
   resolveSatelliteSpritePath,
 } from "@/lib/satellites/satelliteCatalog";
+import { getNaturalSatelliteById } from "@/lib/astronomy/planetaryMoonCatalog";
 import type { TopocentricComet } from "@/lib/astronomy/topocentricComets";
 import type { TopocentricMeteorShower } from "@/lib/astronomy/topocentricMeteors";
 import type { TopocentricCneosFireball } from "@/lib/astronomy/cneosFireballs";
@@ -51,6 +52,7 @@ export interface SelectedSkyTarget {
     | "star"
     | "planet"
     | "moon"
+    | "planetary_moon"
     | "sun"
     | "constellation"
     | "nebula"
@@ -68,6 +70,7 @@ export interface SelectedSkyTarget {
   illuminationFraction?: number;
   nebulaInfo?: TopocentricNebula;
   satelliteInfo?: TopocentricSatellite;
+  planetaryMoonInfo?: PlanetaryMoonTelemetry;
   cometInfo?: TopocentricComet;
   meteorInfo?: TopocentricMeteorShower;
   fireballInfo?: TopocentricCneosFireball;
@@ -92,6 +95,8 @@ interface Props {
   saturnRings?: SaturnRingGeometry | null;
   horizonsMoonsLoading?: boolean;
   onFocusMoon?: (azDeg: number, altDeg: number) => void;
+  onSelectPlanetMoon?: (moon: PlanetaryMoonTelemetry) => void;
+  onSelectParentPlanet?: (planetId: string) => void;
   onClose: () => void;
   onCenterCamera: (az: number, alt: number) => void;
   onJumpToRise: (hoursFromNow: number) => void;
@@ -129,6 +134,8 @@ export default function SkyTelemetryPanel({
   saturnRings = null,
   horizonsMoonsLoading = false,
   onFocusMoon,
+  onSelectPlanetMoon,
+  onSelectParentPlanet,
   onClose,
   onCenterCamera,
   onJumpToRise,
@@ -136,8 +143,11 @@ export default function SkyTelemetryPanel({
 }: Props) {
   const ephemeris = useMemo(() => {
     if (!target || target.type === "satellite" || target.type === "fireball") return null;
-    // Meteor radiant rises/transits/sets as a J2000 celestial coordinate (raDeg, decDeg)
-    const riseType = target.type === "meteor" ? ("star" as const) : target.type;
+    // Meteor radiant & planetary moons rise/transit/set as J2000 celestial coordinates (raDeg, decDeg)
+    const riseType =
+      target.type === "meteor" || target.type === "planetary_moon"
+        ? ("star" as const)
+        : target.type;
     return computeRiseTransitSet(
       {
         id: target.id,
@@ -185,20 +195,27 @@ export default function SkyTelemetryPanel({
       ? BODY_PROFILES[target.id.toLowerCase()]
       : null;
 
+  const planetaryMoonCatalogDef =
+    target.type === "planetary_moon" && target.planetaryMoonInfo
+      ? getNaturalSatelliteById(target.planetaryMoonInfo.catalogId)
+      : null;
+
   const description =
     cProfile?.mythology ||
     target.nebulaInfo?.description ||
     starProfile?.description ||
     bodyProfile?.description ||
-    (target.type === "comet" && target.cometInfo
-      ? `Active ${target.cometInfo.orbitClass} comet propagated live from official NASA/JPL SBDB osculating orbital elements (Epoch JD ${target.cometInfo.epochJd.toFixed(1)}). Ion tail points physically anti-solar at PA ${Math.round(target.cometInfo.tailPaDeg)}°.`
-      : target.type === "meteor" && target.meteorInfo
-        ? `${target.meteorInfo.note} Radiant position and local rate predicted from J2000 solar longitude (λ☉ = ${target.meteorInfo.currentSolarLonDeg.toFixed(2)}°), radiant elevation, and lunar glare.`
-        : target.type === "fireball" && target.fireballInfo
-          ? `Observed atmospheric bolide recorded by US Government sensors and published via the NASA/JPL CNEOS Fireball Data API on ${target.fireballInfo.dateLabel} UTC.`
-          : target.type === "satellite" && target.satelliteInfo
-            ? `${target.satelliteInfo.categoryLabel} actively tracked via real-time SGP4 orbital propagation.`
-            : `Recognized IAU celestial object observed from ${location.name}.`);
+    (target.type === "planetary_moon" && target.planetaryMoonInfo
+      ? `${planetaryMoonCatalogDef?.summary ?? `Natural satellite of ${target.planetaryMoonInfo.parentId}.`} Tracked via ${target.planetaryMoonInfo.source}.`
+      : target.type === "comet" && target.cometInfo
+        ? `Active ${target.cometInfo.orbitClass} comet propagated live from official NASA/JPL SBDB osculating orbital elements (Epoch JD ${target.cometInfo.epochJd.toFixed(1)}). Ion tail points physically anti-solar at PA ${Math.round(target.cometInfo.tailPaDeg)}°.`
+        : target.type === "meteor" && target.meteorInfo
+          ? `${target.meteorInfo.note} Radiant position and local rate predicted from J2000 solar longitude (λ☉ = ${target.meteorInfo.currentSolarLonDeg.toFixed(2)}°), radiant elevation, and lunar glare.`
+          : target.type === "fireball" && target.fireballInfo
+            ? `Observed atmospheric bolide recorded by US Government sensors and published via the NASA/JPL CNEOS Fireball Data API on ${target.fireballInfo.dateLabel} UTC.`
+            : target.type === "satellite" && target.satelliteInfo
+              ? `${target.satelliteInfo.categoryLabel} actively tracked via real-time SGP4 orbital propagation.`
+              : `Recognized IAU celestial object observed from ${location.name}.`);
 
   const funFact =
     target.nebulaInfo?.funFact ||
@@ -286,11 +303,13 @@ export default function SkyTelemetryPanel({
                   ? target.nebulaInfo?.messierNgc || "Deep Sky"
                   : target.type === "satellite"
                     ? `NORAD ${target.satelliteInfo?.noradId ?? ""}`
-                    : target.type === "meteor" && target.meteorInfo
-                      ? `IAU #${String(target.meteorInfo.iauNumber).padStart(3, "0")} · ${target.meteorInfo.code}`
-                      : target.type === "fireball"
-                        ? "NASA CNEOS Fireball"
-                        : target.type}
+                    : target.type === "planetary_moon" && target.planetaryMoonInfo
+                      ? `Moon of ${target.planetaryMoonInfo.parentId}${planetaryMoonCatalogDef ? ` · JPL ${planetaryMoonCatalogDef.jplId}` : ""}`
+                      : target.type === "meteor" && target.meteorInfo
+                        ? `IAU #${String(target.meteorInfo.iauNumber).padStart(3, "0")} · ${target.meteorInfo.code}`
+                        : target.type === "fireball"
+                          ? "NASA CNEOS Fireball"
+                          : target.type}
             </span>
             <span
               className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-medium ${
@@ -449,7 +468,29 @@ export default function SkyTelemetryPanel({
           );
         })()}
 
+        {target.type === "planetary_moon" && target.planetaryMoonInfo && planetaryMoonCatalogDef && (
+          <div
+            className={`relative overflow-hidden border border-white/[0.1] bg-[radial-gradient(circle_at_50%_45%,rgba(16,32,58,0.75),rgba(2,6,18,0.98))] ${
+              prestigeMobile ? "rounded-2xl" : "rounded-xl"
+            }`}
+          >
+            <div className={`flex items-center justify-center ${prestigeMobile ? "h-28" : "h-36"} p-3`}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={planetaryMoonCatalogDef.texturePath}
+                alt={planetaryMoonCatalogDef.name}
+                className="h-20 w-20 rounded-full border border-white/20 object-cover shadow-[0_8px_24px_rgba(0,0,0,0.85)]"
+              />
+            </div>
+            <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/90 via-black/45 to-transparent px-3 py-1.5 font-mono text-[9px] text-slate-300">
+              <span>{target.planetaryMoonInfo.source}</span>
+              <span>{target.planetaryMoonInfo.stateNote}</span>
+            </div>
+          </div>
+        )}
+
         {target.type !== "moon" &&
+          target.type !== "planetary_moon" &&
           target.type !== "constellation" &&
           target.type !== "satellite" &&
           target.type !== "meteor" &&
@@ -670,6 +711,65 @@ export default function SkyTelemetryPanel({
             </>
           )}
 
+          {target.type === "planetary_moon" && target.planetaryMoonInfo && (
+            <>
+              <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
+                  Parent Sep
+                </span>
+                <span className={`mt-0.5 block font-mono text-xs tabular-nums ${accentSoftText}`}>
+                  {target.planetaryMoonInfo.separationArcmin.toFixed(2)}′
+                </span>
+              </div>
+              <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
+                  Offset (E / N)
+                </span>
+                <span className="mt-0.5 block font-mono text-[11px] text-white tabular-nums">
+                  {target.planetaryMoonInfo.offsetEastArcmin >= 0 ? "+" : ""}
+                  {target.planetaryMoonInfo.offsetEastArcmin.toFixed(1)}′ /{" "}
+                  {target.planetaryMoonInfo.offsetNorthArcmin >= 0 ? "+" : ""}
+                  {target.planetaryMoonInfo.offsetNorthArcmin.toFixed(1)}′
+                </span>
+              </div>
+              {planetaryMoonCatalogDef && (
+                <>
+                  <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                    <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
+                      Mean Radius
+                    </span>
+                    <span className="mt-0.5 block font-mono text-xs text-white tabular-nums">
+                      {planetaryMoonCatalogDef.meanRadiusKm.toLocaleString()} km
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                    <span className="block font-mono text-[9px] tracking-[0.16em] text-slate-400 uppercase">
+                      Orbital Period
+                    </span>
+                    <span className="mt-0.5 block font-mono text-xs text-white tabular-nums">
+                      {planetaryMoonCatalogDef.orbitalPeriodDays < 2
+                        ? `${(planetaryMoonCatalogDef.orbitalPeriodDays * 24).toFixed(2)} h`
+                        : `${planetaryMoonCatalogDef.orbitalPeriodDays.toFixed(2)} d`}
+                    </span>
+                  </div>
+                </>
+              )}
+              {onSelectParentPlanet && (
+                <button
+                  type="button"
+                  onClick={() => onSelectParentPlanet(target.planetaryMoonInfo!.parentId)}
+                  className={`col-span-2 flex min-h-9 cursor-pointer items-center justify-center rounded-xl border px-3 py-1.5 font-mono text-[10px] font-semibold tracking-[0.12em] uppercase transition-colors ${
+                    prestigeMobile
+                      ? "border-[#e8c682]/40 bg-[#e8c682]/14 text-[#f6e4bc] hover:bg-[#e8c682]/22"
+                      : "border-sky-300/35 bg-sky-400/12 text-sky-100 hover:bg-sky-400/20"
+                  }`}
+                >
+                  ← Back to {target.planetaryMoonInfo.parentId}
+                </button>
+              )}
+            </>
+          )}
+
           {target.type === "satellite" && target.satelliteInfo ? (
             <>
               <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
@@ -842,8 +942,14 @@ export default function SkyTelemetryPanel({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => onFocusMoon?.(m.azDeg, m.altDeg)}
-                      title={`Zoom 1.2° to ${m.name} in Sky Map`}
+                      onClick={() => {
+                        if (onSelectPlanetMoon) {
+                          onSelectPlanetMoon(m);
+                        } else {
+                          onFocusMoon?.(m.azDeg, m.altDeg);
+                        }
+                      }}
+                      title={`Inspect & Zoom 1.2° to ${m.name} in Sky Map`}
                       className={`flex cursor-pointer items-center justify-between gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5 text-left transition-colors ${
                         prestigeMobile
                           ? "hover:border-[#e8c682]/45 hover:bg-[#e8c682]/14"

@@ -76,7 +76,10 @@ function classifyRemoteAsset(relPath) {
   if (relPath === "textures/milkyway.jpg") return "Deep-Space Starbox";
   if (relPath.startsWith("textures/milkyway-cube/")) return "Deep-Space Starbox";
   if (relPath.startsWith("textures/constellations/")) return "Constellation Atlas (88)";
-  if (relPath.startsWith("textures/moons/")) return "Solar System Moons";
+  if (relPath.startsWith("textures/moons/")) {
+    if (relPath.endsWith(".webp")) return null; // Lightweight 1K WebP moon surfaces (~500 KB total) stay bundled offline
+    return "Solar System Moons";
+  }
   if (relPath.startsWith("textures/planets/")) {
     // Skip unused desktop-only duplicate 8K Earth maps on mobile
     if (

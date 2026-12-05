@@ -42,10 +42,6 @@ export interface PlanetRig {
   mesh: Mesh;
   /** Optional cloud layer mesh (Earth). */
   cloudMesh?: Mesh;
-  /** Optional Earth Moon mesh positioned via real geocentric lunar ephemeris. */
-  moonMesh?: Mesh;
-  /** Visual orbital distance for Earth's Moon around Earth (in scene units). */
-  moonOrbitRadius?: number;
   /** Optional update callback for cloud drift & solar ephemeris shader uniforms. */
   update?: (deltaDays: number, date: Date, highTimeWarp?: boolean) => void;
 }
@@ -170,7 +166,7 @@ function ensurePlanetaryShadersRegistered(): void {
         float fresnel = pow(rim, 3.2);
         float sunSide = smoothstep(-0.22, 0.35, dot(N, L));
 
-        float intensity = fresnel * (0.06 + 0.94 * sunSide) * uStrength;
+        float intensity = fresnel * (0.14 + 0.86 * sunSide) * uStrength;
         gl_FragColor = vec4(uColor * intensity, clamp(intensity, 0.0, 0.92));
       }
     `;
@@ -316,8 +312,6 @@ export function createPlanets(scene: Scene): {
     mesh.parent = tiltNode;
 
     let updateFn: ((deltaDays: number, date: Date, highTimeWarp?: boolean) => void) | undefined;
-    let moonMesh: Mesh | undefined;
-    let moonOrbitRadius: number | undefined;
 
     if (planet.id === "earth") {
       // Dedicated Photorealistic Earth Shader (8K Day/Night/Clouds/Specular)
@@ -397,33 +391,6 @@ export function createPlanets(scene: Scene): {
         drift = (drift + Math.min(Math.abs(deltaDays), 1.5) * 0.015) % 1;
         earthMat.setFloat("uCloudDrift", drift);
       };
-
-      // Earth's Moon positioned each frame via real geocentric lunar ephemeris (`computeMoonEclipticDirection`)
-      // Capped cleanly so the Moon orbit stays well clear of Venus at exact inferior conjunction
-      moonOrbitRadius = Math.min(bodyRadius * 2.55, 2.85);
-      moonMesh = MeshBuilder.CreateSphere(
-        "earthMoon",
-        { diameter: bodyRadius * 0.52, segments: 32 },
-        scene
-      );
-      moonMesh.parent = orbitNode;
-      moonMesh.position = new Vector3(moonOrbitRadius, 0, 0);
-      moonMesh.isPickable = false;
-
-      const moonMat = new StandardMaterial("mat_earth_moon", scene);
-      moonMat.diffuseColor = Color3.White();
-      moonMat.specularColor = new Color3(0.04, 0.04, 0.04);
-      const moonTex = new Texture(
-        "/textures/planets/hd/moon.webp",
-        scene,
-        false,
-        false,
-        Texture.TRILINEAR_SAMPLINGMODE
-      );
-      moonTex.uScale = -1;
-      moonTex.anisotropicFilteringLevel = 8;
-      moonMat.diffuseTexture = moonTex;
-      moonMesh.material = moonMat;
     } else {
       // Standard Photorealistic Planet Material with un-tinted HD 2K/4K WebP textures
       const mat = new StandardMaterial(`mat_${planet.id}`, scene);
@@ -487,8 +454,6 @@ export function createPlanets(scene: Scene): {
       orbitNode,
       tiltNode,
       mesh,
-      moonMesh,
-      moonOrbitRadius,
       update: updateFn,
     });
   }

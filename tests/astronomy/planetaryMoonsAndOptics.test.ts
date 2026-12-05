@@ -1,10 +1,15 @@
 import { describe, it, expect } from "vitest";
 import {
+  computeAnalyticalPlanetMoonsTopocentric,
   computeJupiterGalileanMoons,
   computeSaturnRingGeometry,
   HORIZONS_PLANET_MOONS,
   parseHorizonsObserverMoonCsv,
 } from "@/lib/astronomy/planetaryMoons";
+import {
+  NATURAL_SATELLITE_CATALOG,
+  solvePlanetocentricMoonState,
+} from "@/lib/astronomy/planetaryMoonCatalog";
 import {
   computeOpticalSensorFovDeg,
   EYEPIECE_OPTICAL_PRESETS,
@@ -56,12 +61,39 @@ $$SOE
 2026-Dec-01 00:00, , , 23.45123, -5.81234, 8.62, 11.4,
 $$EOE
 `;
-    const parsed = parseHorizonsObserverMoonCsv(sampleCsv, HORIZONS_PLANET_MOONS.saturn[0]);
+    const titanDef = HORIZONS_PLANET_MOONS.saturn.find((m) => m.name === "Titan")!;
+    const parsed = parseHorizonsObserverMoonCsv(sampleCsv, titanDef);
     expect(parsed).not.toBeNull();
     expect(parsed!.name).toBe("Titan");
     expect(parsed!.raDeg).toBeCloseTo(23.45123, 4);
     expect(parsed!.decDeg).toBeCloseTo(-5.81234, 4);
     expect(parsed!.mag).toBeCloseTo(8.62, 2);
+  });
+
+  it("solves all 20 cataloged IAU/JPL natural satellites with physical Vis-Viva speeds and offline sky projections", () => {
+    const epoch = new Date("2026-12-05T04:00:00Z");
+    expect(NATURAL_SATELLITE_CATALOG).toHaveLength(20);
+
+    for (const moon of NATURAL_SATELLITE_CATALOG) {
+      const state = solvePlanetocentricMoonState(moon, epoch);
+      // Instantaneous distance stays physically within a*(1-e)..a*(1+e) (+ small perturbation margin)
+      expect(state.distanceKm).toBeGreaterThan(moon.semiMajorAxisKm * 0.85);
+      expect(state.distanceKm).toBeLessThan(moon.semiMajorAxisKm * 1.15);
+      expect(state.orbitalSpeedKmS).toBeGreaterThan(0.5);
+      expect(state.orbitalSpeedKmS).toBeLessThan(25);
+      const dirLen = Math.hypot(state.eclipticDir.x, state.eclipticDir.y, state.eclipticDir.z);
+      expect(dirLen).toBeCloseTo(1.0, 4);
+    }
+
+    const saturnMoons = computeAnalyticalPlanetMoonsTopocentric("saturn", epoch, JAKARTA);
+    expect(saturnMoons).toHaveLength(7);
+    const titan = saturnMoons.find((m) => m.name === "Titan")!;
+    expect(titan.separationArcmin).toBeGreaterThanOrEqual(0);
+    expect(titan.separationArcmin).toBeLessThan(5); // Titan max elongation ~3.4 arcmin
+
+    const neptuneMoons = computeAnalyticalPlanetMoonsTopocentric("neptune", epoch, JAKARTA);
+    expect(neptuneMoons).toHaveLength(1);
+    expect(neptuneMoons[0].name).toBe("Triton");
   });
 });
 

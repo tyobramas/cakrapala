@@ -38,8 +38,8 @@ import {
 export type OrbitMeshMap = Map<PlanetId, Mesh>;
 
 const DEFAULT_ORBIT_ALPHA = ORBIT_COLOR.a;
-const SELECTED_ORBIT_ALPHA = 0.88;
-const DIMMED_ORBIT_ALPHA = 0.13;
+const SELECTED_ORBIT_ALPHA = 0.68;
+const DIMMED_ORBIT_ALPHA = 0.09;
 
 export function createOrbits(
   scene: Scene,

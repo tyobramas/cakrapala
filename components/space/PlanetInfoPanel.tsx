@@ -14,12 +14,17 @@ import { SkyRasterIcon } from "@/components/sky/SkyRasterIcon";
 import { DETAILED_PLANET_DATA } from "@/lib/astronomy/planetDetailedData";
 import type { LivePlanetTelemetry } from "@/lib/astronomy/solarSystemPhysics";
 import type { PlanetId } from "@/lib/astronomy/types";
+import {
+  getNaturalSatellitesByParent,
+  type MoonParentPlanetId,
+} from "@/lib/astronomy/planetaryMoonCatalog";
 
 type Props = {
   selectedPlanetId: PlanetId | null;
   liveTelemetry?: LivePlanetTelemetry | null;
   compact?: boolean;
   onClose: () => void;
+  onSelectMoon?: (moonId: string) => void;
 };
 
 type TabId = "overview" | "orbit" | "physics" | "atmosphere" | "moons" | "missions";
@@ -38,6 +43,7 @@ export default function PlanetInfoPanel({
   liveTelemetry,
   compact = false,
   onClose,
+  onSelectMoon,
 }: Props) {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
 
@@ -234,40 +240,65 @@ export default function PlanetInfoPanel({
           </div>
         )}
 
-        {/* Moons Tab */}
-        {activeTab === "moons" && (
-          <div className="space-y-2 font-mono text-[10px]">
-            <div className="flex items-center justify-between px-1 pb-1 text-slate-400">
-              <span className="text-[9px] tracking-[0.2em] uppercase">Known Moons</span>
-              <strong className="font-medium text-white">{planet.moons.count}</strong>
-            </div>
-
-            {planet.moons.moonsList.length > 0 ? (
-              planet.moons.moonsList.map((moon) => (
-                <div
-                  key={moon.name}
-                  className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5"
-                >
-                  <div>
-                    <strong className="block font-sans text-xs font-medium text-white">
-                      {moon.name}
-                    </strong>
-                    <span className="text-[9px] text-slate-400">
-                      Ø {moon.diameterKm}
-                    </span>
-                  </div>
-                  <span className="text-[9px] text-slate-300">
-                    {moon.orbitalPeriodDays}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-4 text-center font-sans text-xs font-light text-slate-400">
-                No natural satellites in orbit.
+        {/* Moons Tab — Interactive 3D Tracked Natural Satellites (IAU/JPL Ephemeris) */}
+        {activeTab === "moons" && (() => {
+          const trackedMoons =
+            selectedPlanetId && selectedPlanetId !== "sun" && selectedPlanetId !== "mercury" && selectedPlanetId !== "venus"
+              ? getNaturalSatellitesByParent(selectedPlanetId as MoonParentPlanetId)
+              : [];
+          return (
+            <div className="space-y-2 font-mono text-[10px]">
+              <div className="flex items-center justify-between px-1 pb-1 text-slate-400">
+                <span className="text-[9px] tracking-[0.2em] uppercase">
+                  Known Moons ({trackedMoons.length} Tracked 3D)
+                </span>
+                <strong className="font-medium text-white">{planet.moons.count}</strong>
               </div>
-            )}
-          </div>
-        )}
+
+              {trackedMoons.length > 0 ? (
+                trackedMoons.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onSelectMoon?.(m.id)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-left transition-colors hover:border-sky-300/40 hover:bg-sky-400/[0.08] active:scale-[0.99]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={m.texturePath}
+                        alt={m.name}
+                        className="h-7 w-7 shrink-0 rounded-full border border-white/15 object-cover"
+                      />
+                      <div className="min-w-0">
+                        <strong className="block truncate font-sans text-xs font-medium text-white">
+                          {m.name}
+                          {m.retrograde && (
+                            <span className="ml-1.5 rounded bg-sky-400/15 px-1 py-0.5 font-mono text-[8px] text-sky-300 uppercase">
+                              Retro
+                            </span>
+                          )}
+                        </strong>
+                        <span className="text-[9px] text-slate-400 tabular-nums">
+                          Ø {Math.round(m.meanRadiusKm * 2).toLocaleString()} km · {Math.round(m.semiMajorAxisKm).toLocaleString()} km
+                        </span>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-[9px] text-sky-200/90 tabular-nums">
+                      {m.orbitalPeriodDays < 1
+                        ? `${(m.orbitalPeriodDays * 24).toFixed(1)}h`
+                        : `${m.orbitalPeriodDays.toFixed(2)}d`}
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-4 text-center font-sans text-xs font-light text-slate-400">
+                  No natural satellites in orbit.
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Missions Tab */}
         {activeTab === "missions" && (

@@ -27,6 +27,11 @@ import {
   projectJ2000ToHorizontal,
   type ObserverLocation,
 } from "./topocentricSky";
+import {
+  getNaturalSatellitesByParent,
+  PLANET_IAU_FRAMES,
+  solvePlanetocentricMoonState,
+} from "./planetaryMoonCatalog";
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -34,9 +39,11 @@ const CACHE_PREFIX = "bumantara:moons:horizons:v1:";
 
 export interface PlanetaryMoonTelemetry {
   id: string;
+  /** Canonical ID matching `NATURAL_SATELLITE_CATALOG` (e.g. "jupiter-io", "saturn-titan"). */
+  catalogId: string;
   name: string;
   parentId: "jupiter" | "mars" | "saturn" | "uranus" | "neptune";
-  source: "astronomy-engine (Galilean)" | "NASA/JPL Horizons";
+  source: "astronomy-engine (Galilean)" | "NASA/JPL Horizons" | "IAU/JPL J2000 Keplerian";
   raDeg: number;
   decDeg: number;
   azDeg: number;
@@ -66,32 +73,34 @@ export interface SaturnRingGeometry {
 
 interface HorizonsMoonDef {
   id: string;
+  catalogId: string;
   command: string;
   name: string;
   colorHex: string;
   defaultMag: number;
 }
 
+function buildHorizonsMoonDefs(
+  parentId: "mars" | "saturn" | "uranus" | "neptune",
+): readonly HorizonsMoonDef[] {
+  return getNaturalSatellitesByParent(parentId).map((m) => ({
+    id: m.jplId,
+    catalogId: m.id,
+    command: m.jplId,
+    name: m.name,
+    colorHex: m.colorHex,
+    defaultMag: m.defaultMag,
+  }));
+}
+
 export const HORIZONS_PLANET_MOONS: Record<
   "mars" | "saturn" | "uranus" | "neptune",
   readonly HorizonsMoonDef[]
 > = {
-  mars: [
-    { id: "401", command: "401", name: "Phobos", colorHex: "#d6d3d1", defaultMag: 11.4 },
-    { id: "402", command: "402", name: "Deimos", colorHex: "#e7e5e4", defaultMag: 12.5 },
-  ],
-  saturn: [
-    { id: "606", command: "606", name: "Titan", colorHex: "#fbbf24", defaultMag: 8.4 },
-    { id: "605", command: "605", name: "Rhea", colorHex: "#e2e8f0", defaultMag: 9.7 },
-    { id: "602", command: "602", name: "Enceladus", colorHex: "#f8fafc", defaultMag: 11.8 },
-  ],
-  uranus: [
-    { id: "703", command: "703", name: "Titania", colorHex: "#bae6fd", defaultMag: 13.9 },
-    { id: "704", command: "704", name: "Oberon", colorHex: "#cbd5e1", defaultMag: 14.1 },
-  ],
-  neptune: [
-    { id: "801", command: "801", name: "Triton", colorHex: "#93c5fd", defaultMag: 13.5 },
-  ],
+  mars: buildHorizonsMoonDefs("mars"),
+  saturn: buildHorizonsMoonDefs("saturn"),
+  uranus: buildHorizonsMoonDefs("uranus"),
+  neptune: buildHorizonsMoonDefs("neptune"),
 };
 
 function formatDayIso(d: Date): string {
@@ -198,6 +207,7 @@ export function computeJupiterGalileanMoons(
 
     return {
       id: `jup-${entry.id}`,
+      catalogId: `jupiter-${entry.id}`,
       name: entry.name,
       parentId: "jupiter",
       source: "astronomy-engine (Galilean)",
@@ -211,6 +221,88 @@ export function computeJupiterGalileanMoons(
       stateNote,
       mag: entry.mag,
       colorHex: entry.colorHex,
+    };
+  });
+}
+
+const PLANET_ASTRO_BODY: Record<"mars" | "saturn" | "uranus" | "neptune", Astronomy.Body> = {
+  mars: Astronomy.Body.Mars,
+  saturn: Astronomy.Body.Saturn,
+  uranus: Astronomy.Body.Uranus,
+  neptune: Astronomy.Body.Neptune,
+};
+
+/**
+ * Computes exact offline topocentric J2000 & Horizontal sky positions for Mars, Saturn,
+ * Uranus, and Neptune natural satellites using IAU/JPL J2000 equatorial Keplerian elements
+ * corrected for light-time to the observer.
+ */
+export function computeAnalyticalPlanetMoonsTopocentric(
+  planetId: "mars" | "saturn" | "uranus" | "neptune",
+  date: Date,
+  location: ObserverLocation,
+  domeRadius: number = 480,
+): PlanetaryMoonTelemetry[] {
+  const time = Astronomy.MakeTime(date);
+  const obs = new Astronomy.Observer(
+    location.latitude,
+    location.longitude,
+    location.elevationMeters ?? 0,
+  );
+  const eqjToHor = createEqjToHorMatrix(
+    date,
+    location.latitude,
+    location.longitude,
+    location.elevationMeters ?? 0,
+  );
+  const body = PLANET_ASTRO_BODY[planetId];
+  const parentGeo = Astronomy.GeoVector(body, time, true);
+  const parentEq = Astronomy.Equator(body, time, obs, false, true);
+  const parentRaDeg = parentEq.ra * 15;
+  const parentDecDeg = parentEq.dec;
+  const parentDistAu = Math.hypot(parentGeo.x, parentGeo.y, parentGeo.z);
+  const lightTimeMs = (parentDistAu / 173.144632674) * 86_400_000;
+  const evalDate = new Date(date.getTime() - lightTimeMs);
+
+  const eqRadiusKm = PLANET_IAU_FRAMES[planetId].equatorialRadiusKm;
+  const parentRadiusArcsec = (eqRadiusKm / (parentDistAu * 149597870.7)) * 206264.806;
+
+  return getNaturalSatellitesByParent(planetId).map((sat) => {
+    const state = solvePlanetocentricMoonState(sat, evalDate);
+    const mx = parentGeo.x + state.eqjAu.x;
+    const my = parentGeo.y + state.eqjAu.y;
+    const mz = parentGeo.z + state.eqjAu.z;
+    const { raDeg, decDeg, dist } = j2000VecToRaDec(mx, my, mz);
+    const hor = projectJ2000ToHorizontal(raDeg, decDeg, eqjToHor, domeRadius, true);
+    const { eastArcmin, northArcmin, separationArcmin } = angularOffsetsArcmin(
+      parentRaDeg,
+      parentDecDeg,
+      raDeg,
+      decDeg,
+    );
+
+    const sepArcsec = separationArcmin * 60;
+    let stateNote = eastArcmin >= 0 ? "East of planet" : "West of planet";
+    if (sepArcsec < parentRadiusArcsec * 1.05) {
+      stateNote = dist < parentDistAu ? "In Transit (Front)" : "Occulted (Behind)";
+    }
+
+    return {
+      id: `${planetId}-${sat.jplId}-${sat.name.toLowerCase()}`,
+      catalogId: sat.id,
+      name: sat.name,
+      parentId: planetId,
+      source: "IAU/JPL J2000 Keplerian",
+      raDeg,
+      decDeg,
+      azDeg: hor.azDeg,
+      altDeg: hor.altDeg,
+      offsetEastArcmin: eastArcmin,
+      offsetNorthArcmin: northArcmin,
+      separationArcmin,
+      stateNote,
+      mag: sat.defaultMag,
+      colorHex: sat.colorHex,
     };
   });
 }
@@ -270,6 +362,7 @@ export function computeSaturnRingGeometry(date: Date): SaturnRingGeometry {
 
 export interface CachedHorizonsMoonRecord {
   id: string;
+  catalogId?: string;
   name: string;
   raDeg: number;
   decDeg: number;
@@ -321,6 +414,7 @@ export function parseHorizonsObserverMoonCsv(
 
   return {
     id: `${meta.id}-${meta.name.toLowerCase()}`,
+    catalogId: meta.catalogId,
     name: meta.name,
     raDeg,
     decDeg,
@@ -452,6 +546,7 @@ export function projectHorizonsMoonsTopocentric(
     );
     return {
       id: `${planetId}-${rec.id}`,
+      catalogId: rec.catalogId ?? `${planetId}-${rec.name.toLowerCase()}`,
       name: rec.name,
       parentId: planetId,
       source: "NASA/JPL Horizons",

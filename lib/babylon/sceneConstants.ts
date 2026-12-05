@@ -52,8 +52,8 @@ export const SCENE_CLEAR_COLOR_HEX = "#01030a";
 
 // ── Lighting ──────────────────────────────────────────────────────────────────
 
-/** Subtle deep-space ambient fill so dark planetary hemispheres stay dramatic & realistic. */
-export const AMBIENT_LIGHT_INTENSITY = 0.1;
+/** Subtle deep-space ambient fill so dark planetary hemispheres stay legible without washing out the terminator. */
+export const AMBIENT_LIGHT_INTENSITY = 0.18;
 /** Primary solar PointLight intensity illuminating all 8 planets. */
 export const SUN_POINT_LIGHT_INTENSITY = 3.2;
 /** Range of the Sun point light in scene units (reaches well past Neptune). */
@@ -70,16 +70,16 @@ export const STARFIELD_RADIUS = 1400;
 
 /** Number of segments used to approximate each smooth orbital path. */
 export const ORBIT_SEGMENTS = 192;
-/** Default subtle orbit line colour in RGBA. */
-export const ORBIT_COLOR = { r: 0.68, g: 0.84, b: 1.0, a: 0.34 };
+/** Default subtle architectural hairline orbit colour in RGBA (keeps overview calm & uncluttered). */
+export const ORBIT_COLOR = { r: 0.56, g: 0.74, b: 0.96, a: 0.22 };
 /** Base 3D orbital tube radius ratio relative to mean orbital radius. */
-export const ORBIT_TUBE_BASE_RADIUS_RATIO = 0.00145;
+export const ORBIT_TUBE_BASE_RADIUS_RATIO = 0.00125;
 /** Minimum 3D orbital tube radius (keeps inner planetary tracks Mercury–Mars crisp). */
-export const ORBIT_TUBE_MIN_RADIUS = 0.058;
+export const ORBIT_TUBE_MIN_RADIUS = 0.048;
 /** Maximum 3D orbital tube radius (keeps outer planetary tracks refined when zoomed in). */
-export const ORBIT_TUBE_MAX_RADIUS = 0.24;
-/** +30% thicker orbital trajectory multiplier across WebGL / mobile DPR displays. */
-export const ORBIT_THICKNESS_MULTIPLIER = 1.3;
+export const ORBIT_TUBE_MAX_RADIUS = 0.19;
+/** Refined hairline orbital thickness multiplier across high-DPI Web & Mobile displays. */
+export const ORBIT_THICKNESS_MULTIPLIER = 0.98;
 
 // ── Labels ────────────────────────────────────────────────────────────────────
 

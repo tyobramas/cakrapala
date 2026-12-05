@@ -37,6 +37,10 @@ import {
   fetchOfficialCometCatalog,
   readCachedCometCatalog,
 } from "@/lib/astronomy/cometCatalogClient";
+import {
+  getNaturalSatelliteById,
+  solvePlanetocentricMoonState,
+} from "@/lib/astronomy/planetaryMoonCatalog";
 import type { CometOrbitalElements } from "@/lib/astronomy/topocentricComets";
 import {
   TelemetryBackIcon,
@@ -102,6 +106,7 @@ export default function SpaceExplorerLayout() {
   // Keep the body chooser, hit targets and rendered orbits on one catalog subset.
   const visibleComets = useMemo(() => cometCatalog.slice(0, 10), [cometCatalog]);
   const [selectedCometId, setSelectedCometId] = useState<string | null>(null);
+  const [selectedMoonId, setSelectedMoonId] = useState<string | null>(null);
   const cometEpochYearRef = useRef<number>(new Date().getUTCFullYear());
 
   const [selectedPlanetId, setSelectedPlanetId] = useState<PlanetId | null>(
@@ -200,6 +205,7 @@ export default function SpaceExplorerLayout() {
   const handleResetCamera = useCallback(() => {
     setSelectedPlanetId(null);
     setSelectedCometId(null);
+    setSelectedMoonId(null);
     setTimePresetId(overviewPresetRef.current);
     sceneRef.current?.resetCamera();
   }, []);
@@ -207,6 +213,7 @@ export default function SpaceExplorerLayout() {
   const handleCometSelected = useCallback((cometId: string | null) => {
     setMobilePopover(null);
     setSelectedPlanetId(null);
+    setSelectedMoonId(null);
     setSelectedCometId(cometId);
     if (cometId) {
       setShowComets(true);
@@ -216,9 +223,26 @@ export default function SpaceExplorerLayout() {
     }
   }, []);
 
+  const handleMoonSelected = useCallback((moonId: string | null) => {
+    setMobilePopover(null);
+    setSelectedCometId(null);
+    setSelectedPlanetId(null);
+    setSelectedMoonId(moonId);
+    if (moonId) {
+      setTimePresetId((cur) => {
+        overviewPresetRef.current = cur;
+        return cur === "live" ? "live" : "1h";
+      });
+      sceneRef.current?.focusMoon(moonId);
+    } else {
+      sceneRef.current?.deselectPlanet();
+    }
+  }, []);
+
   const handlePlanetSelected = useCallback((planetId: PlanetId | null) => {
     setMobilePopover(null);
     setSelectedCometId(null);
+    setSelectedMoonId(null);
     setSelectedPlanetId((prev) => {
       if (planetId && !prev) {
         // Automatically slow down to calm 1 H/s when focusing a planet for inspection
@@ -237,6 +261,7 @@ export default function SpaceExplorerLayout() {
   const handleDeselectPlanet = useCallback(() => {
     setSelectedPlanetId(null);
     setSelectedCometId(null);
+    setSelectedMoonId(null);
     setTimePresetId(overviewPresetRef.current);
     sceneRef.current?.deselectPlanet();
   }, []);
@@ -324,7 +349,7 @@ export default function SpaceExplorerLayout() {
         setShowControlsHint(false);
         return;
       }
-      if (selectedPlanetId || selectedCometId) {
+      if (selectedPlanetId || selectedCometId || selectedMoonId) {
         e.preventDefault();
         handleDeselectPlanet();
       }
@@ -338,6 +363,7 @@ export default function SpaceExplorerLayout() {
     showControlsHint,
     selectedPlanetId,
     selectedCometId,
+    selectedMoonId,
     handleDeselectPlanet,
   ]);
 
@@ -349,6 +375,10 @@ export default function SpaceExplorerLayout() {
     : null;
   const selectedComet = selectedCometId
     ? cometCatalog.find((c) => c.id === selectedCometId) ?? null
+    : null;
+  const selectedMoon = selectedMoonId ? getNaturalSatelliteById(selectedMoonId) : null;
+  const selectedMoonState = selectedMoon
+    ? solvePlanetocentricMoonState(selectedMoon, simDate)
     : null;
   const selectedCometSunDist = selectedComet
     ? computeInterBodyDistance("sun", `comet:${selectedComet.id}`, simDate, cometCatalog)
@@ -410,7 +440,16 @@ export default function SpaceExplorerLayout() {
             title="Select Sun, Planet, or Comet"
             className={`${mobileStyles.control} ${mobileStyles.location} min-w-0 text-sm`}
           >
-            {selectedPlanetId && (
+            {selectedMoon ? (
+              <span className="h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full border border-[#e8c682]/45">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={selectedMoon.texturePath}
+                  alt={selectedMoon.name}
+                  className="h-full w-full object-cover"
+                />
+              </span>
+            ) : selectedPlanetId ? (
               <span className="h-4.5 w-4.5 shrink-0 overflow-hidden rounded-full border border-[#e8c682]/45">
                 <img
                   src={`/textures/planets/${selectedPlanetId}.jpg`}
@@ -418,13 +457,15 @@ export default function SpaceExplorerLayout() {
                   className="h-full w-full object-cover"
                 />
               </span>
-            )}
+            ) : null}
             <span className="truncate">
-              {selectedComet
-                ? selectedComet.name
-                : detailedPlanet
-                  ? detailedPlanet.name
-                  : "Solar System"}
+              {selectedMoon
+                ? selectedMoon.name
+                : selectedComet
+                  ? selectedComet.name
+                  : detailedPlanet
+                    ? detailedPlanet.name
+                    : "Solar System"}
             </span>
           </button>
           <button
@@ -611,8 +652,10 @@ export default function SpaceExplorerLayout() {
           comets={visibleComets}
           selectedCometId={selectedCometId}
           selectedPlanetId={selectedPlanetId}
+          selectedMoonId={selectedMoonId}
           onPlanetSelected={handlePlanetSelected}
           onCometSelected={handleCometSelected}
+          onMoonSelected={handleMoonSelected}
           onEphemerisUpdate={handleEphemerisUpdate}
         />
       </div>
@@ -786,7 +829,169 @@ export default function SpaceExplorerLayout() {
           liveTelemetry={activeTelemetry}
           compact={isMobileHud}
           onClose={handleDeselectPlanet}
+          onSelectMoon={handleMoonSelected}
         />
+      )}
+
+      {/* Selected 3D Planetary Moon Telemetry Inspector */}
+      {!viewMode && selectedMoon && selectedMoonState && !selectedPlanetId && !selectedComet && (
+        isMobileHud ? (
+          <aside
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`${mobileStyles.targetPanel} pointer-events-auto inset-x-3 z-40 flex`}
+          >
+            <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-white/[0.14] bg-[#030710]/88 text-slate-100 shadow-[0_24px_56px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl">
+              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.08] px-4 pt-3.5 pb-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={selectedMoon.texturePath}
+                    alt={selectedMoon.name}
+                    className="h-9 w-9 shrink-0 rounded-full border border-[#e8c682]/40 object-cover"
+                  />
+                  <div className="min-w-0">
+                    <span className="block font-mono text-[9px] font-medium tracking-[0.18em] text-[#e8c682] uppercase">
+                      {selectedMoon.parentId} Moon · JPL {selectedMoon.jplId}
+                    </span>
+                    <h3 className="mt-0.5 truncate font-[family-name:var(--font-orbitron)] text-[14px] tracking-[0.10em] text-white uppercase">
+                      {selectedMoon.name}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close moon details"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    handleDeselectPlanet();
+                  }}
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/14 bg-white/[0.05] text-slate-300 hover:text-white active:scale-90"
+                >
+                  <SkyRasterIcon name="close" />
+                </button>
+              </div>
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+                <p className="text-[11.5px] leading-relaxed text-slate-300">{selectedMoon.summary}</p>
+                <div className="grid grid-cols-2 gap-2 font-mono text-[10.5px]">
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">Planet Distance</span>
+                    <strong className="mt-0.5 block text-white tabular-nums">
+                      {Math.round(selectedMoonState.distanceKm).toLocaleString()} km
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-[#e8c682]/22 bg-[#e8c682]/[0.05] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-[#e8c682]/85 uppercase">Orbital Speed</span>
+                    <strong className="mt-0.5 block text-[#f6e4bc] tabular-nums">
+                      {selectedMoonState.orbitalSpeedKmS.toFixed(2)} km/s
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">Orbital Period</span>
+                    <strong className="mt-0.5 block text-white tabular-nums">
+                      {selectedMoon.orbitalPeriodDays < 1
+                        ? `${(selectedMoon.orbitalPeriodDays * 24).toFixed(2)} hrs`
+                        : `${selectedMoon.orbitalPeriodDays.toFixed(3)} days`}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <span className="block text-[8.5px] tracking-[0.14em] text-slate-400 uppercase">Mean Radius</span>
+                    <strong className="mt-0.5 block text-white tabular-nums">
+                      {selectedMoon.meanRadiusKm.toLocaleString()} km
+                    </strong>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-1.5 font-mono text-[9px] text-slate-400">
+                  <span>{selectedMoon.ephemerisEngine}</span>
+                  <span className={selectedMoon.retrograde ? "text-sky-300" : "text-slate-300"}>
+                    i = {selectedMoon.inclinationDeg.toFixed(2)}°{selectedMoon.retrograde ? " (Retrograde)" : ""}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerLightHaptic();
+                    handlePlanetSelected(selectedMoon.parentId);
+                  }}
+                  className="flex min-h-9 w-full cursor-pointer items-center justify-center rounded-xl border border-[#e8c682]/40 bg-[#e8c682]/14 px-3 py-2 font-mono text-[10px] font-semibold tracking-[0.14em] text-[#f6e4bc] uppercase hover:bg-[#e8c682]/24 active:scale-[0.98]"
+                >
+                  Back to {selectedMoon.parentId}
+                </button>
+              </div>
+            </div>
+          </aside>
+        ) : (
+          <aside className="pointer-events-auto fixed right-3 bottom-16 z-35 w-[min(92vw,320px)] sm:right-5 sm:bottom-20">
+            <SkyHudFrame chamferPx={12} tone="cyan" density="frosted" accentNotches>
+              <div className="p-3.5 text-slate-100">
+                <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={selectedMoon.texturePath}
+                      alt={selectedMoon.name}
+                      className="h-9 w-9 shrink-0 rounded-full border border-sky-300/35 object-cover"
+                    />
+                    <div className="min-w-0">
+                      <span className="block font-mono text-[9px] tracking-[0.18em] text-cyan-300 uppercase">
+                        {selectedMoon.parentId} Natural Satellite · JPL {selectedMoon.jplId}
+                      </span>
+                      <h3 className="truncate text-sm font-semibold text-white">{selectedMoon.name}</h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close moon details"
+                    onClick={handleDeselectPlanet}
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center border border-white/12 bg-white/[0.05] text-slate-300 hover:text-white"
+                  >
+                    <ReticleCloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-300">{selectedMoon.summary}</p>
+                <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[10.5px]">
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Planet Distance</span>
+                    <strong className="text-white tabular-nums">
+                      {Math.round(selectedMoonState.distanceKm).toLocaleString()} km
+                    </strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Orbital Speed</span>
+                    <strong className="text-cyan-200 tabular-nums">
+                      {selectedMoonState.orbitalSpeedKmS.toFixed(2)} km/s
+                    </strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Period</span>
+                    <strong className="text-white tabular-nums">
+                      {selectedMoon.orbitalPeriodDays < 1
+                        ? `${(selectedMoon.orbitalPeriodDays * 24).toFixed(2)} hrs`
+                        : `${selectedMoon.orbitalPeriodDays.toFixed(3)} d`}
+                    </strong>
+                  </div>
+                  <div className="border border-white/[0.08] bg-black/30 px-2.5 py-1.5">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Mean Radius</span>
+                    <strong className="text-amber-200 tabular-nums">
+                      {selectedMoon.meanRadiusKm.toLocaleString()} km
+                    </strong>
+                  </div>
+                </div>
+                <div className="mt-2 flex items-center justify-between font-mono text-[8.5px] text-slate-400">
+                  <span>{selectedMoon.ephemerisEngine}</span>
+                  <span>i = {selectedMoon.inclinationDeg.toFixed(2)}°{selectedMoon.retrograde ? " · Retro" : ""}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handlePlanetSelected(selectedMoon.parentId)}
+                  className="mt-2.5 flex w-full cursor-pointer items-center justify-center border border-cyan-300/30 bg-cyan-400/[0.08] px-3 py-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-cyan-100 uppercase transition-colors hover:border-cyan-300/55 hover:bg-cyan-400/18"
+                >
+                  Back to {selectedMoon.parentId}
+                </button>
+              </div>
+            </SkyHudFrame>
+          </aside>
+        )
       )}
 
       {/* Selected 3D Comet Telemetry Inspector */}

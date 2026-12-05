@@ -85,6 +85,7 @@ import {
   projectAngularSpanPx,
 } from "@/lib/astronomy/eyepieceFov";
 import {
+  computeAnalyticalPlanetMoonsTopocentric,
   computeJupiterGalileanMoons,
   computeSaturnRingGeometry,
   fetchHorizonsPlanetMoons,
@@ -1145,6 +1146,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         };
       }
     }
+    if (selectedTarget.type === "planetary_moon") {
+      return selectedTarget;
+    }
     return selectedTarget;
   }, [
     selectedTarget,
@@ -1171,8 +1175,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [liveSelectedTarget, planetMoonsDate]);
 
   useEffect(() => {
-    if (!liveSelectedTarget || liveSelectedTarget.type !== "planet") return;
-    const pid = liveSelectedTarget.id;
+    const pid =
+      liveSelectedTarget?.type === "planet"
+        ? liveSelectedTarget.id
+        : liveSelectedTarget?.type === "planetary_moon"
+          ? liveSelectedTarget.planetaryMoonInfo?.parentId
+          : null;
     if (pid !== "mars" && pid !== "saturn" && pid !== "uranus" && pid !== "neptune") return;
 
     const dayKey = `${pid}:${planetMoonsDate.toISOString().slice(0, 10)}`;
@@ -1203,23 +1211,41 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [liveSelectedTarget, planetMoonsDate, horizonsMoonsByKey]);
 
   const visiblePlanetMoons = useMemo<PlanetaryMoonTelemetry[]>(() => {
-    // Always compute Jupiter's 4 Galilean moons when Jupiter is selected or user zooms closely into sky
+    // Hybrid Moon Ephemeris:
+    //   - Jupiter Galilean moons: exact offline `Astronomy.JupiterMoons`
+    //   - Mars / Saturn / Uranus / Neptune: instant offline IAU/JPL J2000 analytical positions,
+    //     automatically upgraded with live NASA/JPL Horizons coordinates when online/cached!
     const focusPlanetId =
-      liveSelectedTarget?.type === "planet" ? liveSelectedTarget.id : null;
+      liveSelectedTarget?.type === "planet"
+        ? liveSelectedTarget.id
+        : liveSelectedTarget?.type === "planetary_moon"
+          ? (liveSelectedTarget.planetaryMoonInfo?.parentId ?? null)
+          : null;
+    const isCloseZoom = hudTelemetry.fov <= 10;
     const moons: PlanetaryMoonTelemetry[] = [];
 
-    if (focusPlanetId === "jupiter" || hudTelemetry.fov <= 8) {
+    if (focusPlanetId === "jupiter" || isCloseZoom) {
       moons.push(...computeJupiterGalileanMoons(planetMoonsDate, location, BODY_LAYER_RADIUS));
     }
 
-    if (
-      focusPlanetId === "mars" ||
-      focusPlanetId === "saturn" ||
-      focusPlanetId === "uranus" ||
-      focusPlanetId === "neptune"
-    ) {
-      const parent = topoPlanets.find((p) => p.id === focusPlanetId);
-      const dayKey = `${focusPlanetId}:${planetMoonsDate.toISOString().slice(0, 10)}`;
+    const outerTargets: Array<"mars" | "saturn" | "uranus" | "neptune"> = isCloseZoom
+      ? ["mars", "saturn", "uranus", "neptune"]
+      : focusPlanetId === "mars" ||
+          focusPlanetId === "saturn" ||
+          focusPlanetId === "uranus" ||
+          focusPlanetId === "neptune"
+        ? [focusPlanetId]
+        : [];
+
+    for (const pid of outerTargets) {
+      const analytical = computeAnalyticalPlanetMoonsTopocentric(
+        pid,
+        planetMoonsDate,
+        location,
+        BODY_LAYER_RADIUS,
+      );
+      const parent = topoPlanets.find((p) => p.id === pid);
+      const dayKey = `${pid}:${planetMoonsDate.toISOString().slice(0, 10)}`;
       const records = horizonsMoonsByKey[dayKey];
       if (
         parent &&
@@ -1228,21 +1254,46 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         records &&
         records.length > 0
       ) {
-        moons.push(
-          ...projectHorizonsMoonsTopocentric(
-            focusPlanetId,
-            records,
-            planetMoonsDate,
-            location,
-            parent.raDeg,
-            parent.decDeg,
-            BODY_LAYER_RADIUS,
-          ),
+        const liveProjected = projectHorizonsMoonsTopocentric(
+          pid,
+          records,
+          planetMoonsDate,
+          location,
+          parent.raDeg,
+          parent.decDeg,
+          BODY_LAYER_RADIUS,
         );
+        const liveByCatalog = new Map(liveProjected.map((m) => [m.catalogId, m]));
+        for (const a of analytical) {
+          moons.push(liveByCatalog.get(a.catalogId) ?? a);
+        }
+      } else {
+        moons.push(...analytical);
       }
     }
     return moons;
   }, [liveSelectedTarget, hudTelemetry.fov, planetMoonsDate, location, topoPlanets, horizonsMoonsByKey]);
+
+  const syncedSelectedTarget = useMemo<SelectedSkyTarget | null>(() => {
+    if (!liveSelectedTarget) return null;
+    if (liveSelectedTarget.type !== "planetary_moon") return liveSelectedTarget;
+    const updated = visiblePlanetMoons.find(
+      (m) =>
+        m.id === liveSelectedTarget.id ||
+        (liveSelectedTarget.planetaryMoonInfo &&
+          m.catalogId === liveSelectedTarget.planetaryMoonInfo.catalogId),
+    );
+    if (!updated) return liveSelectedTarget;
+    return {
+      ...liveSelectedTarget,
+      azimuthDeg: updated.azDeg,
+      altitudeDeg: updated.altDeg,
+      raDeg: updated.raDeg,
+      decDeg: updated.decDeg,
+      mag: updated.mag,
+      planetaryMoonInfo: updated,
+    };
+  }, [liveSelectedTarget, visiblePlanetMoons]);
 
   // On-Click Full SGP4 Pass Arc (AOS -> Max El -> LOS with Sunlit vs Earth Shadow)
   const selectedSatArc = useMemo(() => {
@@ -1258,8 +1309,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [liveSelectedTarget, satEpochMs, location.latitude, location.longitude, elev]);
 
   useEffect(() => {
-    selectedTargetRef.current = liveSelectedTarget;
-  }, [liveSelectedTarget]);
+    selectedTargetRef.current = syncedSelectedTarget;
+  }, [syncedSelectedTarget]);
 
   // Ref for RAF loop + dirty version counter (zero per-frame allocations!)
   const skyDataVersionRef = useRef(0);
@@ -1340,6 +1391,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     if (
       !selectedTarget ||
       selectedTarget.type === "moon" ||
+      selectedTarget.type === "planetary_moon" ||
       selectedTarget.type === "constellation" ||
       selectedTarget.type === "satellite" ||
       selectedTarget.type === "comet" ||
@@ -2949,6 +3001,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         topoComets: comets,
         topoMeteors: meteors,
         activeDayFireballs: fireballs,
+        visiblePlanetMoons: planetMoons,
       } = astroRef.current;
       const t = togglesRef.current;
       const sel = selectedTargetRef.current;
@@ -3514,6 +3567,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         topoComets: comets,
         topoMeteors: meteors,
         activeDayFireballs: fireballs,
+        visiblePlanetMoons: planetMoons,
       } = astroRef.current;
       const t = togglesRef.current;
 
@@ -3557,6 +3611,36 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           if (d < bestDist) {
             bestDist = d;
             best = { id: p.id, name: p.name, type: "planet", azimuthDeg: p.azimuthDeg, altitudeDeg: p.altitudeDeg, raDeg: p.raDeg, decDeg: p.decDeg, mag: p.mag, colorHex: p.colorHex };
+          }
+        }
+      }
+
+      // 1A. Clickable Planetary Natural Satellites (when zoomed <= 10° or inspecting a planet/moon)
+      if (
+        t.showBodies &&
+        planetMoons.length > 0 &&
+        (camFovRef.current <= 10 ||
+          selectedTargetRef.current?.type === "planet" ||
+          selectedTargetRef.current?.type === "planetary_moon")
+      ) {
+        for (const pm of planetMoons) {
+          const ppm = project(pm.azDeg, pm.altDeg, BODY_LAYER_RADIUS);
+          if (!ppm) continue;
+          const d = Math.hypot(ppm.x - sx, ppm.y - sy);
+          if (d < 16 && d < bestDist) {
+            bestDist = d;
+            best = {
+              id: pm.id,
+              name: pm.name,
+              type: "planetary_moon",
+              azimuthDeg: pm.azDeg,
+              altitudeDeg: pm.altDeg,
+              raDeg: pm.raDeg,
+              decDeg: pm.decDeg,
+              mag: pm.mag,
+              colorHex: pm.colorHex,
+              planetaryMoonInfo: pm,
+            };
           }
         }
       }
@@ -4834,8 +4918,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         ctx.restore();
       }
 
-      // 8C. Planetary Moons in True Optical Separation on Sky Dome (when zoomed <= 8° or parent selected)
-      if (t.showBodies && planetMoons.length > 0 && (camFovRef.current <= 8 || sel?.type === "planet")) {
+      // 8C. Planetary Moons in True Optical Separation on Sky Dome (when zoomed <= 10° or parent/moon selected)
+      if (
+        t.showBodies &&
+        planetMoons.length > 0 &&
+        (camFovRef.current <= 10 || sel?.type === "planet" || sel?.type === "planetary_moon")
+      ) {
         ctx.save();
         const moonClip = getSkyClip();
         if (moonClip?.mode === "path") ctx.clip(moonClip.path);
@@ -4849,16 +4937,26 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         for (const pm of planetMoons) {
           const pp = proj(pm.azDeg, pm.altDeg, BODY_LAYER_RADIUS);
           if (!pp) continue;
+          const isSelectedMoon =
+            sel?.type === "planetary_moon" &&
+            (sel.id === pm.id || sel.planetaryMoonInfo?.catalogId === pm.catalogId);
           ctx.fillStyle = pm.colorHex;
           ctx.beginPath();
-          ctx.arc(pp.x, pp.y, 2.4, 0, Math.PI * 2);
+          ctx.arc(pp.x, pp.y, isSelectedMoon ? 3.2 : 2.5, 0, Math.PI * 2);
           ctx.fill();
-          if (camFovRef.current <= 6) {
-            ctx.font = "500 9px ui-monospace, monospace";
-            ctx.fillStyle = "rgba(241, 245, 249, 0.92)";
+          if (isSelectedMoon) {
+            ctx.strokeStyle = isMobileSkyPrestige ? "#f6e4bc" : "#7dd3fc";
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(pp.x, pp.y, 7.5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (camFovRef.current <= 8 || isSelectedMoon) {
+            ctx.font = isSelectedMoon ? "600 9.5px ui-monospace, monospace" : "500 9px ui-monospace, monospace";
+            ctx.fillStyle = isSelectedMoon ? "#ffffff" : "rgba(241, 245, 249, 0.92)";
             ctx.shadowColor = "rgba(0,0,0,0.9)";
             ctx.shadowBlur = 3;
-            ctx.fillText(pm.name, pp.x + 6, pp.y);
+            ctx.fillText(pm.name, pp.x + (isSelectedMoon ? 10 : 6), pp.y);
             ctx.shadowBlur = 0;
           }
         }
@@ -6821,11 +6919,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       {!viewMode && (
       <SkyTelemetryPanel
         prestigeMobile={isPrestigeMobile}
-        target={liveSelectedTarget}
+        target={syncedSelectedTarget}
         location={location}
         observationDate={observationDate}
         nasaImage={
-          nasaImage && liveSelectedTarget && nasaImage.targetId === liveSelectedTarget.id
+          nasaImage && syncedSelectedTarget && nasaImage.targetId === syncedSelectedTarget.id
             ? nasaImage
             : null
         }
@@ -6833,13 +6931,47 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         planetMoons={visiblePlanetMoons}
         saturnRings={saturnRings}
         horizonsMoonsLoading={Boolean(
-          liveSelectedTarget?.type === "planet" &&
-            horizonsMoonsLoadingKey?.startsWith(`${liveSelectedTarget.id}:`),
+          syncedSelectedTarget?.type === "planet" &&
+            horizonsMoonsLoadingKey?.startsWith(`${syncedSelectedTarget.id}:`),
         )}
         onFocusMoon={(az, alt) => {
           if (alt < 0) setShowGround(false);
           camFovRef.current = 1.2;
           flyCameraTo(az, alt, 650);
+        }}
+        onSelectPlanetMoon={(pm) => {
+          if (pm.altDeg < 0) setShowGround(false);
+          camFovRef.current = 1.2;
+          setSelectedTarget({
+            id: pm.id,
+            name: pm.name,
+            type: "planetary_moon",
+            azimuthDeg: pm.azDeg,
+            altitudeDeg: pm.altDeg,
+            raDeg: pm.raDeg,
+            decDeg: pm.decDeg,
+            mag: pm.mag,
+            colorHex: pm.colorHex,
+            planetaryMoonInfo: pm,
+          });
+          flyCameraTo(pm.azDeg, pm.altDeg, 650);
+        }}
+        onSelectParentPlanet={(parentId) => {
+          const parent = topoPlanets.find((p) => p.id === parentId);
+          if (!parent) return;
+          if (parent.altitudeDeg < 0) setShowGround(false);
+          setSelectedTarget({
+            id: parent.id,
+            name: parent.name,
+            type: "planet",
+            azimuthDeg: parent.azimuthDeg,
+            altitudeDeg: parent.altitudeDeg,
+            raDeg: parent.raDeg,
+            decDeg: parent.decDeg,
+            mag: parent.mag,
+            colorHex: parent.colorHex,
+          });
+          flyCameraTo(parent.azimuthDeg, parent.altitudeDeg, 650);
         }}
         onClose={() => setSelectedTarget(null)}
         onCenterCamera={(az, alt) => {
