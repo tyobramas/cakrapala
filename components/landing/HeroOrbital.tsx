@@ -119,89 +119,100 @@ export default function HeroOrbital() {
             crafted for web &amp; pocket observatory.
           </p>
 
-          {/* Bumantara Mobile Coming Soon on Google Play & App Store */}
-          <div className="pointer-events-auto mt-6 flex flex-col items-center gap-3 sm:mt-7">
-            <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
-              {/* Google Play Coming Soon Pill */}
+          {/* Symmetrical 3-Platform Launch Dock: Google Play · App Store · True 6DoF VR Mode */}
+          <div className="pointer-events-auto mt-6 w-full max-w-[700px] sm:mt-7">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+              {/* 1. Google Play Pill */}
               <div
                 aria-label="Bumantara soon on Google Play"
-                className="group relative inline-flex items-center gap-3 rounded-2xl border border-white/22 bg-[#050b18]/65 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/75"
+                className="group relative flex min-h-[70px] items-center gap-3 rounded-2xl border border-white/20 bg-[#050b18]/68 px-3.5 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/78"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                  className="h-5 w-5 shrink-0 fill-current text-white/90"
-                >
-                  <path d="M3.609 1.814L13.792 12 3.61 22.186a1.75 1.75 0 0 1-.61-1.33V3.144c0-.518.227-.993.609-1.33zm10.89 10.893l2.302 2.302-10.937 6.333 8.635-8.635zm3.199-3.198l2.807 1.626a1 1 0 0 1 0 1.73l-2.808 1.626L15.206 12l2.492-2.491zM5.864 2.658L16.8 8.99l-2.302 2.302-8.634-8.634z" />
-                </svg>
-                <div className="leading-tight">
-                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/[0.05] text-white/90">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    className="h-4.5 w-4.5 fill-current"
+                  >
+                    <path d="M3.609 1.814L13.792 12 3.61 22.186a1.75 1.75 0 0 1-.61-1.33V3.144c0-.518.227-.993.609-1.33zm10.89 10.893l2.302 2.302-10.937 6.333 8.635-8.635zm3.199-3.198l2.807 1.626a1 1 0 0 1 0 1.73l-2.808 1.626L15.206 12l2.492-2.491zM5.864 2.658L16.8 8.99l-2.302 2.302-8.634-8.634z" />
+                  </svg>
+                </span>
+                <div className="min-w-0 leading-tight">
+                  <span className="block font-mono text-[8px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
                     Soon On
                   </span>
-                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                  <span className="mt-0.5 block truncate font-[family-name:var(--font-orbitron)] text-[11.5px] tracking-[0.12em] text-white uppercase">
                     Google Play
                   </span>
+                  <span className="mt-0.5 block truncate font-mono text-[8px] tracking-[0.06em] text-slate-300/72">
+                    Android · Offline Sky &amp; 3D
+                  </span>
                 </div>
               </div>
 
-              {/* App Store Coming Soon Pill */}
+              {/* 2. App Store Pill */}
               <div
                 aria-label="Bumantara soon on App Store"
-                className="group relative inline-flex items-center gap-3 rounded-2xl border border-white/22 bg-[#050b18]/65 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/75"
+                className="group relative flex min-h-[70px] items-center gap-3 rounded-2xl border border-white/20 bg-[#050b18]/68 px-3.5 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors hover:border-[#e8c682]/45 hover:bg-[#081226]/78"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                  className="h-5 w-5 shrink-0 fill-current text-white/90"
-                >
-                  <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.32c.68-.82 1.14-1.97 1.01-3.12-.98.04-2.16.65-2.86 1.47-.62.72-1.17 1.89-1.02 3.01 1.09.08 2.2-.55 2.87-1.36" />
-                </svg>
-                <div className="leading-tight">
-                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/[0.05] text-white/90">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    className="h-4.5 w-4.5 fill-current"
+                  >
+                    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.32c.68-.82 1.14-1.97 1.01-3.12-.98.04-2.16.65-2.86 1.47-.62.72-1.17 1.89-1.02 3.01 1.09.08 2.2-.55 2.87-1.36" />
+                  </svg>
+                </span>
+                <div className="min-w-0 leading-tight">
+                  <span className="block font-mono text-[8px] font-semibold tracking-[0.2em] text-[#e8c682] uppercase">
                     Soon On
                   </span>
-                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                  <span className="mt-0.5 block truncate font-[family-name:var(--font-orbitron)] text-[11.5px] tracking-[0.12em] text-white uppercase">
                     App Store
+                  </span>
+                  <span className="mt-0.5 block truncate font-mono text-[8px] tracking-[0.06em] text-slate-300/72">
+                    iPhone &amp; iPad Observatory
                   </span>
                 </div>
               </div>
 
-              {/* Native 6DoF WebXR VR Mode Pill */}
+              {/* 3. Native 6DoF WebXR VR Mode Pill (Headsets inside button) */}
               <Link
                 href="/vr"
-                aria-label="Launch True 6DoF WebXR VR Mode"
-                className="group relative inline-flex items-center gap-3 rounded-2xl border border-sky-300/35 bg-[#050b18]/70 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(125,211,252,0.22)] transition-all hover:-translate-y-0.5 hover:border-sky-300/70 hover:bg-[#08162e]/85"
+                aria-label="Launch True 6DoF WebXR VR Mode for Meta Quest, Vision Pro, PICO 4, and SteamVR PCVR"
+                className="group relative flex min-h-[70px] items-center gap-3 rounded-2xl border border-sky-300/35 bg-[#050b18]/72 px-3.5 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(125,211,252,0.22)] transition-all hover:-translate-y-0.5 hover:border-sky-300/75 hover:bg-[#08162e]/88"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="h-5 w-5 shrink-0 text-sky-300"
-                >
-                  <rect x="2.5" y="6.5" width="19" height="11" rx="3.2" />
-                  <path d="M9.5 17.5l1.6-2.4a1.1 1.1 0 0 1 1.8 0l1.6 2.4" />
-                  <circle cx="8" cy="11.8" r="1.4" />
-                  <circle cx="16" cy="11.8" r="1.4" />
-                </svg>
-                <div className="leading-tight">
-                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-sky-300 uppercase">
-                    6DoF WebXR
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-sky-300/25 bg-sky-400/10 text-sky-300 transition-colors group-hover:border-sky-300/50 group-hover:bg-sky-400/18">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-4.5 w-4.5"
+                  >
+                    <rect x="2.5" y="6.5" width="19" height="11" rx="3.2" />
+                    <path d="M9.5 17.5l1.6-2.4a1.1 1.1 0 0 1 1.8 0l1.6 2.4" />
+                    <circle cx="8" cy="11.8" r="1.4" />
+                    <circle cx="16" cy="11.8" r="1.4" />
+                  </svg>
+                </span>
+                <div className="min-w-0 leading-tight">
+                  <span className="flex items-center gap-1.5 font-mono text-[8px] font-semibold tracking-[0.2em] text-sky-300 uppercase">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+                    Live · 6DoF WebXR
                   </span>
-                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                  <span className="mt-0.5 block truncate font-[family-name:var(--font-orbitron)] text-[11.5px] tracking-[0.12em] text-white uppercase">
                     VR Mode
+                  </span>
+                  <span className="mt-0.5 block truncate font-mono text-[8px] tracking-[0.04em] text-sky-100/80">
+                    Quest · Vision Pro · PICO · PCVR
                   </span>
                 </div>
               </Link>
             </div>
-
-            {/* Non-link True 6DoF VR Headset Compatibility Caption */}
-            <p className="max-w-2xl px-2 font-mono text-[9.5px] leading-relaxed tracking-[0.14em] text-slate-300/78 uppercase [text-shadow:0_1px_10px_rgba(0,0,0,0.95)]">
-              True 6DoF VR Headsets · Meta Quest 3 / 3S / 2 / Pro · Apple Vision Pro · PICO 4 · SteamVR PCVR
-            </p>
           </div>
         </div>
       </div>
