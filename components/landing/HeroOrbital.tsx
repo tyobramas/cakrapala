@@ -13,7 +13,6 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowUpRight } from "lucide-react";
 import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
 
 const CommandCenterGlobe = dynamic(() => import("./CommandCenterGlobe"), {
@@ -166,26 +165,43 @@ export default function HeroOrbital() {
                   </span>
                 </div>
               </div>
+
+              {/* Native 6DoF WebXR VR Mode Pill */}
+              <Link
+                href="/vr"
+                aria-label="Launch True 6DoF WebXR VR Mode"
+                className="group relative inline-flex items-center gap-3 rounded-2xl border border-sky-300/35 bg-[#050b18]/70 px-4 py-2.5 text-left backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(125,211,252,0.22)] transition-all hover:-translate-y-0.5 hover:border-sky-300/70 hover:bg-[#08162e]/85"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-5 w-5 shrink-0 text-sky-300"
+                >
+                  <rect x="2.5" y="6.5" width="19" height="11" rx="3.2" />
+                  <path d="M9.5 17.5l1.6-2.4a1.1 1.1 0 0 1 1.8 0l1.6 2.4" />
+                  <circle cx="8" cy="11.8" r="1.4" />
+                  <circle cx="16" cy="11.8" r="1.4" />
+                </svg>
+                <div className="leading-tight">
+                  <span className="block font-mono text-[8.5px] font-semibold tracking-[0.2em] text-sky-300 uppercase">
+                    6DoF WebXR
+                  </span>
+                  <span className="block font-[family-name:var(--font-orbitron)] text-[12px] tracking-[0.12em] text-white">
+                    VR Mode
+                  </span>
+                </div>
+              </Link>
             </div>
 
-            {/* Direct Live Web Observatory Quick-Links */}
-            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px] font-medium tracking-[0.14em] text-slate-200/85 uppercase">
-              <Link
-                href="/sky"
-                className="inline-flex items-center gap-1 transition-colors hover:text-sky-200"
-              >
-                <span>Web Sky Map</span>
-                <ArrowUpRight className="h-3.5 w-3.5 text-sky-300/90" />
-              </Link>
-              <span className="text-white/25">·</span>
-              <Link
-                href="/solar-system"
-                className="inline-flex items-center gap-1 transition-colors hover:text-sky-200"
-              >
-                <span>Solar System 3D</span>
-                <ArrowUpRight className="h-3.5 w-3.5 text-sky-300/90" />
-              </Link>
-            </div>
+            {/* Non-link True 6DoF VR Headset Compatibility Caption */}
+            <p className="max-w-2xl px-2 font-mono text-[9.5px] leading-relaxed tracking-[0.14em] text-slate-300/78 uppercase [text-shadow:0_1px_10px_rgba(0,0,0,0.95)]">
+              True 6DoF VR Headsets · Meta Quest 3 / 3S / 2 / Pro · Apple Vision Pro · PICO 4 · SteamVR PCVR
+            </p>
           </div>
         </div>
       </div>

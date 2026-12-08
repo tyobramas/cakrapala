@@ -53,6 +53,12 @@ const NAV_ITEMS: NavItem[] = [
     href: "/codex",
     desc: "Astrophysics reference archive",
   },
+  {
+    id: "vr",
+    label: "VR",
+    href: "/vr",
+    desc: "True 6DoF WebXR (Meta Quest, Vision Pro, PICO, PCVR)",
+  },
 ];
 
 export default function NavbarArc() {

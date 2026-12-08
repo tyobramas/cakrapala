@@ -109,7 +109,7 @@ export default function VrHubClient() {
                   BUMANTARA VR
                 </h1>
                 <p className="font-mono text-[10px] tracking-[0.18em] text-[#e8c682]/85 uppercase">
-                  WebXR Spatial Observatory · Meta Quest Ready
+                  True 6DoF WebXR Spatial Observatory · Standalone &amp; PCVR
                 </p>
               </div>
             </div>
@@ -164,8 +164,8 @@ export default function VrHubClient() {
             </h2>
             <p className="text-sm leading-relaxed text-slate-300">
               {isSupported
-                ? "Launch Sky Map 360° below, then tap Enter VR at the bottom of the screen for full stereoscopic 3D with hand tracking, 2-hand pinch zoom, and laser inspection."
-                : "Your current browser does not expose WebXR immersive-vr. Open this HTTPS page inside Meta Quest Browser (Quest 2, 3, 3S, or Pro) — an Enter VR trigger will appear automatically."}
+                ? "Launch Sky Map 360° below, then tap Enter VR at the bottom of the screen for full stereoscopic 3D with 6DoF head tracking, hand tracking, 2-hand pinch zoom, and laser inspection."
+                : "Requires a true 6DoF WebXR headset (Meta Quest 3/3S/2/Pro, Apple Vision Pro, PICO 4/Ultra, Android XR, or SteamVR PCVR — not passive Google Cardboard phone holders). Open this HTTPS page inside your headset browser and Enter VR will appear automatically."}
             </p>
           </div>
 
@@ -222,6 +222,76 @@ export default function VrHubClient() {
               </div>
             </Link>
           </div>
+
+          {/* Supported True 6DoF WebXR Headsets (Excludes Passive Google Cardboard) */}
+          <section
+            aria-label="Supported True 6DoF VR Headsets"
+            className="rounded-2xl border border-white/[0.1] bg-white/[0.025] p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5">
+              <div>
+                <h3 className="font-[family-name:var(--font-orbitron)] text-xs tracking-[0.18em] text-white uppercase">
+                  Supported True 6DoF VR Headsets
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  Built on native <code className="text-sky-200">WebXR 1.0 immersive-vr</code> with stereoscopic depth, 6DoF tracking &amp; hand/controller input — not passive phone-holder Google Cardboard.
+                </p>
+              </div>
+              <span className="rounded-full border border-sky-300/30 bg-sky-400/10 px-3 py-1 font-mono text-[10px] tracking-[0.14em] text-sky-200 uppercase">
+                Native WebXR 6DoF
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-[#e8c682]/25 bg-[#e8c682]/[0.05] p-3.5">
+                <span className="block font-mono text-[9.5px] tracking-[0.16em] text-[#e8c682] uppercase">
+                  Primary Target
+                </span>
+                <strong className="mt-1 block text-xs font-semibold text-white">
+                  Meta Quest 3 · 3S · 2 · Pro
+                </strong>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                  Meta Quest Browser · Hand tracking, 2-hand pinch zoom &amp; Touch Plus controllers.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.025] p-3.5">
+                <span className="block font-mono text-[9.5px] tracking-[0.16em] text-sky-300 uppercase">
+                  Spatial Computing
+                </span>
+                <strong className="mt-1 block text-xs font-semibold text-white">
+                  Apple Vision Pro
+                </strong>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                  visionOS Safari WebXR · High-resolution micro-OLED stereoscopic sky dome.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.025] p-3.5">
+                <span className="block font-mono text-[9.5px] tracking-[0.16em] text-sky-300 uppercase">
+                  Standalone 6DoF
+                </span>
+                <strong className="mt-1 block text-xs font-semibold text-white">
+                  PICO 4 / Ultra · Android XR
+                </strong>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                  PICO Browser &amp; Samsung Galaxy XR / Chrome WebXR with 6DoF controller rays.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.025] p-3.5">
+                <span className="block font-mono text-[9.5px] tracking-[0.16em] text-sky-300 uppercase">
+                  Desktop PCVR
+                </span>
+                <strong className="mt-1 block text-xs font-semibold text-white">
+                  Valve Index · HTC Vive · Quest Link
+                </strong>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                  Chrome / Edge WebXR via SteamVR OpenXR runtime (90–120 Hz desktop GPU).
+                </p>
+              </div>
+            </div>
+          </section>
         </main>
 
         {/* Quest Controls Reference Footer */}

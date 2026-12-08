@@ -47,9 +47,9 @@ export default function CommandCenterGlobe({
       ? new THREE.Vector3(1, 0, 0)
       : new THREE.Vector3(0, 1, 0);
 
-    // ISS orbital period ~92.68 min scaled smoothly for live viewport motion
+    // ISS orbital period ~92.68 min scaled to a calm, majestic cupola glide
     const ORBIT_RATE_RAD_S = (2 * Math.PI) / (92.68 * 60);
-    const TIME_SCALE = full ? 32 : 18;
+    const TIME_SCALE = full ? 7.5 : 6;
     const SPIN_RATE_RAD_S = ORBIT_RATE_RAD_S * TIME_SCALE;
 
     let spinAngle = 0;
@@ -86,7 +86,7 @@ export default function CommandCenterGlobe({
       alpha: false,
       powerPreference: "high-performance",
     });
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setClearColor(0x01030a, 1);
@@ -95,15 +95,16 @@ export default function CommandCenterGlobe({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
     const supports8K = renderer.capabilities.maxTextureSize >= 8192;
 
-    // ── Texture Loading Tracking ──────────────────────────────────────
-    let loadedCount = 0;
-    const totalAssets = 6; // 5 Earth maps + 1 Milky Way CubeMap
-    const markLoaded = () => {
-      loadedCount++;
-      if (loadedCount >= totalAssets && !disposed) {
+    // ── Progressive Lightweight First-Paint Texture Pipeline ──────────
+    // Phase 1 loads crisp 4K Earth + 2K Clouds + seamless 4K Milky Way (~2.7 MB total vs ~15.7 MB 8K)
+    // so first paint renders almost instantaneously with zero GPU freeze.
+    let loadedCoreCount = 0;
+    const markCoreLoaded = () => {
+      loadedCoreCount++;
+      if (loadedCoreCount >= 2 && !disposed) {
         setReady(true);
       }
     };
@@ -120,104 +121,65 @@ export default function CommandCenterGlobe({
       return tex;
     };
 
-    const dayMap = configureTex(
+    let dayMap = configureTex(
       textureLoader.load(
-        supports8K
-          ? "/textures/planets/earth_day_8k.webp"
-          : "/textures/planets/earth_4k.jpg",
-        markLoaded,
+        "/textures/planets/earth_day_4k.webp",
+        markCoreLoaded,
         undefined,
-        markLoaded
+        markCoreLoaded
       ),
       true
     );
 
-    const nightMap = configureTex(
-      textureLoader.load(
-        supports8K
-          ? "/textures/planets/earth_night_8k.webp"
-          : "/textures/planets/earth_night.jpg",
-        markLoaded,
-        undefined,
-        markLoaded
-      ),
+    let nightMap = configureTex(
+      textureLoader.load("/textures/planets/earth_night_4k.webp"),
       true
     );
 
     const cloudMap = configureTex(
-      textureLoader.load(
-        supports8K
-          ? "/textures/planets/earth_clouds_8k.webp"
-          : "/textures/planets/earth_clouds2.jpg",
-        markLoaded,
-        undefined,
-        markLoaded
-      ),
-      false
-    );
-
-    const normalMap = configureTex(
-      textureLoader.load(
-        supports8K
-          ? "/textures/planets/earth_normal_8k.webp"
-          : "/textures/planets/earth_bump.jpg",
-        markLoaded,
-        undefined,
-        markLoaded
-      ),
+      textureLoader.load("/textures/planets/earth_clouds_2k.webp"),
       false
     );
 
     const specMap = configureTex(
-      textureLoader.load(
-        supports8K
-          ? "/textures/planets/earth_specular_8k.webp"
-          : "/textures/planets/earth_water_mask.png",
-        markLoaded,
-        undefined,
-        markLoaded
-      ),
+      textureLoader.load("/textures/planets/earth_water_mask.png"),
       false
     );
 
-    // ── HD Milky Way Skybox (Seamless 6 x 2048px CubeMap) ─────────────
-    const cubeLoader = new THREE.CubeTextureLoader();
-    cubeLoader.setPath("/textures/milkyway-cube/");
-    const skyCube = cubeLoader.load(
-      ["px.webp", "nx.webp", "py.webp", "ny.webp", "pz.webp", "nz.webp"],
-      markLoaded,
-      undefined,
-      markLoaded
+    // ── Seamless 360° Equirectangular Milky Way Dome (Zero Cube Face Seams!) ──
+    const skyMap = configureTex(
+      textureLoader.load(
+        "/textures/milkyway_4k.webp",
+        markCoreLoaded,
+        undefined,
+        markCoreLoaded
+      ),
+      true
     );
-    skyCube.colorSpace = THREE.SRGBColorSpace;
-    skyCube.minFilter = THREE.LinearMipmapLinearFilter;
-    skyCube.magFilter = THREE.LinearFilter;
-    skyCube.generateMipmaps = true;
 
     const celestialGroup = new THREE.Group();
     scene.add(celestialGroup);
 
-    const skyBoxGeo = new THREE.BoxGeometry(1100, 1100, 1100);
-    const skyBoxMat = new THREE.ShaderMaterial({
+    const skyDomeGeo = new THREE.SphereGeometry(900, 48, 32);
+    const skyDomeMat = new THREE.ShaderMaterial({
       uniforms: {
-        uSkyCube: { value: skyCube },
-        uIntensity: { value: full ? 1.05 : 0.72 },
+        uSkyMap: { value: skyMap },
+        uIntensity: { value: full ? 1.04 : 0.72 },
       },
       vertexShader: `
-        varying vec3 vLocalDir;
+        varying vec2 vUv;
         void main() {
-          vLocalDir = position;
+          vUv = uv;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
-        uniform samplerCube uSkyCube;
+        uniform sampler2D uSkyMap;
         uniform float uIntensity;
-        varying vec3 vLocalDir;
+        varying vec2 vUv;
 
         void main() {
-          vec3 dir = normalize(vLocalDir);
-          vec3 col = textureCube(uSkyCube, dir).rgb;
+          vec3 col = texture2D(uSkyMap, vUv).rgb;
 
           // Deep-space astrophotography tone curve:
           // crush faint noise floor to pure obsidian while preserving golden galactic core & dust lanes
@@ -237,17 +199,17 @@ export default function CommandCenterGlobe({
       depthWrite: false,
     });
 
-    const skyBox = new THREE.Mesh(skyBoxGeo, skyBoxMat);
-    // Frame the Sagittarius/Scorpius Galactic Core gracefully across upper-left-to-right sky
-    skyBox.rotation.set(
-      full ? 0.14 : 0.28,
-      full ? 0.14 : -0.55,
+    const skyDome = new THREE.Mesh(skyDomeGeo, skyDomeMat);
+    // Keep the Galactic Core (u = 0.5) centered across the forward viewport so the u=0/1 wrap stays 180° behind camera
+    skyDome.rotation.set(
+      full ? 0.14 : 0.24,
+      full ? Math.PI * 0.52 : Math.PI * 0.35,
       full ? -0.34 : 0.0
     );
-    celestialGroup.add(skyBox);
+    celestialGroup.add(skyDome);
 
     // ── Razor-Sharp Native-DPI GLSL Pinpoint Starfield ────────────────
-    const starCount = full ? 6500 : 2400;
+    const starCount = full ? 3800 : 1800;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
     const starSizes = new Float32Array(starCount);
@@ -266,7 +228,7 @@ export default function CommandCenterGlobe({
     ];
 
     // Match galactic tilt so denser star bands follow the Milky Way plane
-    const galacticQuat = new THREE.Quaternion().setFromEuler(skyBox.rotation);
+    const galacticQuat = new THREE.Quaternion().setFromEuler(skyDome.rotation);
     const tmpVec = new THREE.Vector3();
 
     for (let i = 0; i < starCount; i++) {
@@ -418,11 +380,9 @@ export default function CommandCenterGlobe({
       uniforms: {
         dayTexture: { value: dayMap },
         nightTexture: { value: nightMap },
-        normalMap: { value: normalMap },
         specularMap: { value: specMap },
         cloudTexture: { value: cloudMap },
         uSunDirection: { value: sunDirection },
-        uUseNormalMap: { value: supports8K ? 1.0 : 0.0 },
         uCloudDriftU: { value: 0.0 },
       },
       vertexShader: `
@@ -455,11 +415,9 @@ export default function CommandCenterGlobe({
       fragmentShader: `
         uniform sampler2D dayTexture;
         uniform sampler2D nightTexture;
-        uniform sampler2D normalMap;
         uniform sampler2D specularMap;
         uniform sampler2D cloudTexture;
         uniform vec3 uSunDirection;
-        uniform float uUseNormalMap;
         uniform float uCloudDriftU;
 
         varying vec3 vWorldNormal;
@@ -477,29 +435,22 @@ export default function CommandCenterGlobe({
           float waterMask = smoothstep(0.18, 0.65, texture2D(specularMap, vUv).r);
           float landMask = 1.0 - waterMask;
 
-          // 1. Tangent-space 8K topographic normal mapping (mountains & valleys on land only)
-          vec3 N = N0;
-          if (uUseNormalMap > 0.5) {
-            vec3 mapN = texture2D(normalMap, vUv).xyz * 2.0 - 1.0;
-            mapN.xy *= 0.85 * landMask;
-            N = normalize(T * mapN.x + B * mapN.y + N0 * max(mapN.z, 0.25));
-          } else {
-            vec2 stepUv = vec2(0.00025, 0.00025);
-            float hC = texture2D(normalMap, vUv).r;
-            float hU = texture2D(normalMap, vUv + vec2(stepUv.x, 0.0)).r;
-            float hV = texture2D(normalMap, vUv + vec2(0.0, stepUv.y)).r;
-            N = normalize(N0 - T * (hU - hC) * 1.4 * landMask - B * (hV - hC) * 1.4 * landMask);
-          }
+          // 1. Lightweight micro-relief normal perturbation derived from day-map albedo gradient on land
+          vec3 albedo = texture2D(dayTexture, vUv).rgb;
+          vec2 stepUv = vec2(0.00035, 0.00035);
+          float hC = dot(albedo, vec3(0.299, 0.587, 0.114));
+          float hU = dot(texture2D(dayTexture, vUv + vec2(stepUv.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114));
+          float hV = dot(texture2D(dayTexture, vUv + vec2(0.0, stepUv.y)).rgb, vec3(0.299, 0.587, 0.114));
+          vec3 N = normalize(N0 - T * (hU - hC) * 0.65 * landMask - B * (hV - hC) * 0.65 * landMask);
 
           float rawNL = dot(N0, uSunDirection);
           float dotNL = dot(N, uSunDirection);
           float dotNV = max(0.0, dot(N0, V));
 
-          // 2. Day Surface (NASA Blue Marble 8K, physically calibrated albedo)
+          // 2. Day Surface (NASA Blue Marble, physically calibrated albedo)
           float dayMask = smoothstep(-0.08, 0.14, rawNL);
           // Slightly softer planetary diffuse falloff than raw Lambertian
           float diffuse = pow(clamp(dotNL, 0.0, 1.0), 0.88);
-          vec3 albedo = texture2D(dayTexture, vUv).rgb;
           // Enhance oceanic bathymetry depth & natural continental chroma slightly
           albedo = mix(albedo * vec3(0.96, 1.0, 1.04), albedo * vec3(1.03, 1.02, 0.98), landMask);
 
@@ -572,7 +523,7 @@ export default function CommandCenterGlobe({
     const orbitPitchGroup = new THREE.Group();
     earthGroup.add(orbitPitchGroup);
 
-    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 160, 160);
+    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 96, 64);
     const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     if (full) {
       // ISS 51.6° inclination positioned over Europe / Mediterranean / North Africa / Middle East
@@ -675,7 +626,7 @@ export default function CommandCenterGlobe({
     const cloudPitchGroup = new THREE.Group();
     earthGroup.add(cloudPitchGroup);
 
-    const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.0038, 160, 160);
+    const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.0038, 96, 64);
     const cloudsMesh = new THREE.Mesh(cloudGeo, cloudMat);
     if (full) {
       cloudsMesh.rotation.z = THREE.MathUtils.degToRad(51.6);
@@ -686,8 +637,8 @@ export default function CommandCenterGlobe({
     // ── Layer 1: Inner Rayleigh Troposphere/Stratosphere Limb Glow ────
     const innerAtmosGeo = new THREE.SphereGeometry(
       EARTH_RADIUS * (full ? 1.012 : 1.011),
-      160,
-      160
+      96,
+      64
     );
     const innerAtmosMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -755,7 +706,7 @@ export default function CommandCenterGlobe({
 
     // ── Layer 2: Outer Exosphere Rayleigh Halo (BackSide Soft Bloom) ──
     const outerAtmosRadius = EARTH_RADIUS * (full ? 1.046 : 1.065);
-    const outerAtmosGeo = new THREE.SphereGeometry(outerAtmosRadius, 128, 128);
+    const outerAtmosGeo = new THREE.SphereGeometry(outerAtmosRadius, 80, 56);
     // Exact geometric tangent dot at Earth's limb for seamless exponential fade
     const outerAtmosMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -827,7 +778,7 @@ export default function CommandCenterGlobe({
       lastFrameMs = nowMs;
 
       spinAngle += SPIN_RATE_RAD_S * dt;
-      cloudDriftU = (cloudDriftU + dt * 0.00035) % 1.0;
+      cloudDriftU = (cloudDriftU + dt * 0.00009) % 1.0;
 
       earthMat.uniforms.uCloudDriftU.value = cloudDriftU;
       cloudMat.uniforms.uCloudDriftU.value = cloudDriftU;
@@ -836,12 +787,12 @@ export default function CommandCenterGlobe({
       if (full) {
         orbitPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
         cloudPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
-        // Ultra-slow celestial sphere drift synchronized with orbital flight
-        celestialGroup.rotation.x -= 0.00045 * dt;
+        // Ultra-slow celestial sphere drift synchronized with calm orbital flight
+        celestialGroup.rotation.x -= 0.00010 * dt;
       } else {
         orbitPitchGroup.rotation.y = spinAngle;
         cloudPitchGroup.rotation.y = spinAngle;
-        celestialGroup.rotation.y += 0.0012 * dt;
+        celestialGroup.rotation.y += 0.0004 * dt;
       }
 
       // Smooth damped cupola float + delicate mouse parallax
@@ -862,7 +813,43 @@ export default function CommandCenterGlobe({
     // Failsafe ready transition if textures load from browser cache synchronously
     const readyTimer = window.setTimeout(() => {
       if (!disposed) setReady(true);
-    }, 1400);
+    }, 900);
+
+    // Phase 2: Silently upgrade Earth Day & Night to 8K only after idle on high-VRAM desktop GPUs
+    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    const upgradeTimer = window.setTimeout(() => {
+      if (disposed || !full || !supports8K || navConn?.saveData) return;
+      const runUpgrade = () => {
+        if (disposed) return;
+        textureLoader.load("/textures/planets/earth_day_8k.webp", (hdDay) => {
+          if (disposed) {
+            hdDay.dispose();
+            return;
+          }
+          configureTex(hdDay, true);
+          const old = dayMap;
+          dayMap = hdDay;
+          earthMat.uniforms.dayTexture.value = hdDay;
+          old.dispose();
+        });
+        textureLoader.load("/textures/planets/earth_night_8k.webp", (hdNight) => {
+          if (disposed) {
+            hdNight.dispose();
+            return;
+          }
+          configureTex(hdNight, true);
+          const old = nightMap;
+          nightMap = hdNight;
+          earthMat.uniforms.nightTexture.value = hdNight;
+          old.dispose();
+        });
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(runUpgrade, { timeout: 3000 });
+      } else {
+        runUpgrade();
+      }
+    }, 2400);
 
     // ── Responsive Resize ─────────────────────────────────────────────
     const resizeObserver = new ResizeObserver(() => {
@@ -879,6 +866,7 @@ export default function CommandCenterGlobe({
     return () => {
       disposed = true;
       window.clearTimeout(readyTimer);
+      window.clearTimeout(upgradeTimer);
       window.removeEventListener("pointermove", onPointerMove);
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
@@ -891,16 +879,15 @@ export default function CommandCenterGlobe({
       innerAtmosMat.dispose();
       outerAtmosGeo.dispose();
       outerAtmosMat.dispose();
-      skyBoxGeo.dispose();
-      skyBoxMat.dispose();
+      skyDomeGeo.dispose();
+      skyDomeMat.dispose();
       starGeo.dispose();
       starMat.dispose();
       dayMap.dispose();
       nightMap.dispose();
       cloudMap.dispose();
-      normalMap.dispose();
       specMap.dispose();
-      skyCube.dispose();
+      skyMap.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
