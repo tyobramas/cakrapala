@@ -13,7 +13,8 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
+
+const DEFAULT_ISS_ALT_KM = 418;
 
 const CommandCenterGlobe = dynamic(() => import("./CommandCenterGlobe"), {
   ssr: false,
@@ -34,8 +35,6 @@ interface Telemetry {
 }
 
 export default function HeroOrbital() {
-  const iss =
-    SATELLITE_CATALOG.find((s) => s.id === "iss") ?? SATELLITE_CATALOG[0];
   const [tm, setTm] = useState<Telemetry | null>(null);
   const [timeUtc, setTimeUtc] = useState<string>("");
 
@@ -49,6 +48,8 @@ export default function HeroOrbital() {
 
   useEffect(() => {
     let alive = true;
+    let pollId: ReturnType<typeof setInterval> | null = null;
+
     const pull = async () => {
       try {
         const res = await fetch("/api/iss?id=iss");
@@ -67,16 +68,28 @@ export default function HeroOrbital() {
         /* keep last known orbital state */
       }
     };
-    pull();
-    const id = setInterval(pull, 5000);
+
+    const startDelay = setTimeout(() => {
+      if (!alive) return;
+      void pull();
+      pollId = setInterval(pull, 5000);
+    }, 1500);
+
     return () => {
       alive = false;
-      clearInterval(id);
+      clearTimeout(startDelay);
+      if (pollId) clearInterval(pollId);
     };
   }, []);
 
   return (
-    <section className="relative h-screen w-full overflow-hidden bg-[#01030a]">
+    <section
+      className="relative h-screen w-full overflow-hidden bg-[#01030a]"
+      style={{
+        backgroundImage:
+          "radial-gradient(ellipse 85% 48% at 50% 108%, rgba(56,130,214,0.22) 0%, rgba(16,42,82,0.14) 38%, rgba(1,3,10,1) 75%)",
+      }}
+    >
       {/* 3D Photorealistic Earth & HD Milky Way — Full Viewport */}
       <div className="absolute inset-0">
         <CommandCenterGlobe variant="fullscreen" />
@@ -228,7 +241,7 @@ export default function HeroOrbital() {
           <span>
             Alt{" "}
             <strong className="font-medium text-white/95">
-              {tm?.altitude ?? iss.avgAltitudeKm} km
+              {tm?.altitude ?? DEFAULT_ISS_ALT_KM} km
             </strong>
           </span>
           <span className="text-white/20">·</span>

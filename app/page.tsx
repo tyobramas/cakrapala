@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import NavbarArc from "@/components/landing/NavbarArc";
 import HeroOrbital from "@/components/landing/HeroOrbital";
 import HomeExperienceRouter from "@/components/landing/HomeExperienceRouter";
-import MobileHomeDashboard from "@/components/mobile/MobileHomeDashboard";
 
 export const metadata: Metadata = {
   title:
@@ -13,11 +12,14 @@ export const metadata: Metadata = {
     "Interactive deep space planetary observatory with photorealistic 3D Earth horizon, real-time satellite tracking, Keplerian orrery, and AI astrophysics companion.",
 };
 
-export default function LandingPage() {
+export default async function LandingPage() {
   // Packaged Capacitor mobile build (BUILD_TARGET=mobile):
   // Export the bespoke Bumantara MobileHomeDashboard directly into out/index.html
   // so Web Cakrapala HTML/WebGL NEVER exists or flashes on APK/iOS cold launch.
   if (process.env.BUILD_TARGET === "mobile") {
+    const { default: MobileHomeDashboard } = await import(
+      "@/components/mobile/MobileHomeDashboard"
+    );
     return <MobileHomeDashboard />;
   }
 

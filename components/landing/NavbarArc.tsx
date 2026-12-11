@@ -12,8 +12,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Menu, X, Sparkles, ArrowUpRight } from "lucide-react";
-import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
+
+const AstronomyTerminal = dynamic(
+  () => import("@/components/ai/AstronomyTerminal"),
+  { ssr: false }
+);
 
 interface NavItem {
   id: string;
@@ -82,7 +87,7 @@ export default function NavbarArc() {
         >
           <div className="relative flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] p-1.5 backdrop-blur-md transition-all duration-300 group-hover:border-white/30 group-hover:bg-white/[0.08]">
             <Image
-              src="/cakrapala.png"
+              src="/cakrapala-logo.webp"
               alt="Cakrapala"
               width={32}
               height={32}
@@ -179,7 +184,9 @@ export default function NavbarArc() {
         </div>
       )}
 
-      <AstronomyTerminal isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+      {isAiOpen && (
+        <AstronomyTerminal isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+      )}
     </header>
   );
 }

@@ -86,7 +86,26 @@ export default function CommandCenterGlobe({
       alpha: false,
       powerPreference: "high-performance",
     });
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
+
+    // Detect CPU software WebGL (e.g. SwiftShader in headless Lighthouse / constrained VMs)
+    // and reduced-motion preferences so main thread is never starved by 60fps software shading.
+    const gl = renderer.getContext();
+    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+    const rendererStr = debugExt
+      ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || "")
+      : "";
+    const isSoftwareRenderer =
+      /swiftshader|llvmpipe|software|microsoft basic render|mesa offscreen/i.test(
+        rendererStr
+      );
+    const prefersReducedMotion = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+    );
+    let staticLowPowerMode = isSoftwareRenderer || prefersReducedMotion;
+
+    const pixelRatio = isSoftwareRenderer
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, 1.75);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setClearColor(0x01030a, 1);
@@ -95,18 +114,22 @@ export default function CommandCenterGlobe({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-    const supports8K = renderer.capabilities.maxTextureSize >= 8192;
+    const maxAniso = isSoftwareRenderer
+      ? 1
+      : Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
 
-    // ── Progressive Lightweight First-Paint Texture Pipeline ──────────
-    // Phase 1 loads crisp 4K Earth + 2K Clouds + seamless 4K Milky Way (~2.7 MB total vs ~15.7 MB 8K)
-    // so first paint renders almost instantaneously with zero GPU freeze.
+    // ── Lightweight Web Hero Texture Pipeline (~1.1 MB total vs ~8.9 MB) ──
     let loadedCoreCount = 0;
+    let triggerStaticRepaint = () => {};
     const markCoreLoaded = () => {
       loadedCoreCount++;
       if (loadedCoreCount >= 2 && !disposed) {
         setReady(true);
       }
+      triggerStaticRepaint();
+    };
+    const markAuxLoaded = () => {
+      triggerStaticRepaint();
     };
 
     const textureLoader = new THREE.TextureLoader();
@@ -121,9 +144,9 @@ export default function CommandCenterGlobe({
       return tex;
     };
 
-    let dayMap = configureTex(
+    const dayMap = configureTex(
       textureLoader.load(
-        "/textures/planets/earth_day_4k.webp",
+        "/textures/hero/earth_day_hero.webp",
         markCoreLoaded,
         undefined,
         markCoreLoaded
@@ -131,25 +154,40 @@ export default function CommandCenterGlobe({
       true
     );
 
-    let nightMap = configureTex(
-      textureLoader.load("/textures/planets/earth_night_4k.webp"),
+    const nightMap = configureTex(
+      textureLoader.load(
+        "/textures/hero/earth_night_hero.webp",
+        markAuxLoaded,
+        undefined,
+        markAuxLoaded
+      ),
       true
     );
 
     const cloudMap = configureTex(
-      textureLoader.load("/textures/planets/earth_clouds_2k.webp"),
+      textureLoader.load(
+        "/textures/hero/earth_clouds_hero.webp",
+        markAuxLoaded,
+        undefined,
+        markAuxLoaded
+      ),
       false
     );
 
     const specMap = configureTex(
-      textureLoader.load("/textures/planets/earth_water_mask.png"),
+      textureLoader.load(
+        "/textures/planets/earth_water_mask.png",
+        markAuxLoaded,
+        undefined,
+        markAuxLoaded
+      ),
       false
     );
 
     // ── Seamless 360° Equirectangular Milky Way Dome (Zero Cube Face Seams!) ──
     const skyMap = configureTex(
       textureLoader.load(
-        "/textures/milkyway_4k.webp",
+        "/textures/hero/milkyway_hero.webp",
         markCoreLoaded,
         undefined,
         markCoreLoaded
@@ -160,7 +198,9 @@ export default function CommandCenterGlobe({
     const celestialGroup = new THREE.Group();
     scene.add(celestialGroup);
 
-    const skyDomeGeo = new THREE.SphereGeometry(900, 48, 32);
+    const segW = isSoftwareRenderer ? 64 : 96;
+    const segH = isSoftwareRenderer ? 48 : 64;
+    const skyDomeGeo = new THREE.SphereGeometry(900, isSoftwareRenderer ? 32 : 48, isSoftwareRenderer ? 24 : 32);
     const skyDomeMat = new THREE.ShaderMaterial({
       uniforms: {
         uSkyMap: { value: skyMap },
@@ -209,7 +249,7 @@ export default function CommandCenterGlobe({
     celestialGroup.add(skyDome);
 
     // ── Razor-Sharp Native-DPI GLSL Pinpoint Starfield ────────────────
-    const starCount = full ? 3800 : 1800;
+    const starCount = isSoftwareRenderer ? (full ? 1600 : 800) : full ? 3800 : 1800;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
     const starSizes = new Float32Array(starCount);
@@ -523,7 +563,7 @@ export default function CommandCenterGlobe({
     const orbitPitchGroup = new THREE.Group();
     earthGroup.add(orbitPitchGroup);
 
-    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 96, 64);
+    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, segW, segH);
     const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     if (full) {
       // ISS 51.6° inclination positioned over Europe / Mediterranean / North Africa / Middle East
@@ -626,7 +666,7 @@ export default function CommandCenterGlobe({
     const cloudPitchGroup = new THREE.Group();
     earthGroup.add(cloudPitchGroup);
 
-    const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.0038, 96, 64);
+    const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.0038, segW, segH);
     const cloudsMesh = new THREE.Mesh(cloudGeo, cloudMat);
     if (full) {
       cloudsMesh.rotation.z = THREE.MathUtils.degToRad(51.6);
@@ -637,8 +677,8 @@ export default function CommandCenterGlobe({
     // ── Layer 1: Inner Rayleigh Troposphere/Stratosphere Limb Glow ────
     const innerAtmosGeo = new THREE.SphereGeometry(
       EARTH_RADIUS * (full ? 1.012 : 1.011),
-      96,
-      64
+      segW,
+      segH
     );
     const innerAtmosMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -706,7 +746,11 @@ export default function CommandCenterGlobe({
 
     // ── Layer 2: Outer Exosphere Rayleigh Halo (BackSide Soft Bloom) ──
     const outerAtmosRadius = EARTH_RADIUS * (full ? 1.046 : 1.065);
-    const outerAtmosGeo = new THREE.SphereGeometry(outerAtmosRadius, 80, 56);
+    const outerAtmosGeo = new THREE.SphereGeometry(
+      outerAtmosRadius,
+      isSoftwareRenderer ? 56 : 80,
+      isSoftwareRenderer ? 40 : 56
+    );
     // Exact geometric tangent dot at Earth's limb for seamless exponential fade
     const outerAtmosMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -766,90 +810,108 @@ export default function CommandCenterGlobe({
     const outerAtmosMesh = new THREE.Mesh(outerAtmosGeo, outerAtmosMat);
     earthGroup.add(outerAtmosMesh);
 
-    // ── Animation Loop ────────────────────────────────────────────────
-    let animId: number;
+    // ── Adaptive Animation Loop (60fps Real GPU, Zero-TBT Guard on Software GPU) ──
+    let animId = 0;
+    let consecutiveSlowFrames = 0;
+    let staticRenderPending = false;
     const startTime = performance.now();
 
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
+    const stepAndRender = (advanceMotion: boolean) => {
       const nowMs = performance.now();
       const elapsed = (nowMs - startTime) * 0.001;
       const dt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
       lastFrameMs = nowMs;
 
-      spinAngle += SPIN_RATE_RAD_S * dt;
-      cloudDriftU = (cloudDriftU + dt * 0.00009) % 1.0;
+      if (advanceMotion) {
+        spinAngle += SPIN_RATE_RAD_S * dt;
+        cloudDriftU = (cloudDriftU + dt * 0.00009) % 1.0;
 
-      earthMat.uniforms.uCloudDriftU.value = cloudDriftU;
-      cloudMat.uniforms.uCloudDriftU.value = cloudDriftU;
-      starMat.uniforms.uTime.value = elapsed;
+        earthMat.uniforms.uCloudDriftU.value = cloudDriftU;
+        cloudMat.uniforms.uCloudDriftU.value = cloudDriftU;
+        starMat.uniforms.uTime.value = elapsed;
 
-      if (full) {
-        orbitPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
-        cloudPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
-        // Ultra-slow celestial sphere drift synchronized with calm orbital flight
-        celestialGroup.rotation.x -= 0.00010 * dt;
-      } else {
-        orbitPitchGroup.rotation.y = spinAngle;
-        cloudPitchGroup.rotation.y = spinAngle;
-        celestialGroup.rotation.y += 0.0004 * dt;
+        if (full) {
+          orbitPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
+          cloudPitchGroup.quaternion.setFromAxisAngle(SPIN_AXIS, spinAngle);
+          // Ultra-slow celestial sphere drift synchronized with calm orbital flight
+          celestialGroup.rotation.x -= 0.00010 * dt;
+        } else {
+          orbitPitchGroup.rotation.y = spinAngle;
+          cloudPitchGroup.rotation.y = spinAngle;
+          celestialGroup.rotation.y += 0.0004 * dt;
+        }
+
+        // Smooth damped cupola float + delicate mouse parallax
+        smoothMouseX += (targetMouseX - smoothMouseX) * Math.min(1, dt * 2.5);
+        smoothMouseY += (targetMouseY - smoothMouseY) * Math.min(1, dt * 2.5);
       }
 
-      // Smooth damped cupola float + delicate mouse parallax
-      smoothMouseX += (targetMouseX - smoothMouseX) * Math.min(1, dt * 2.5);
-      smoothMouseY += (targetMouseY - smoothMouseY) * Math.min(1, dt * 2.5);
-
-      const floatX = Math.sin(elapsed * 0.28) * 0.025 + smoothMouseX * 0.085;
-      const floatY =
-        0.45 + Math.cos(elapsed * 0.22) * 0.016 - smoothMouseY * 0.045;
+      const floatX = advanceMotion
+        ? Math.sin(elapsed * 0.28) * 0.025 + smoothMouseX * 0.085
+        : 0;
+      const floatY = advanceMotion
+        ? 0.45 + Math.cos(elapsed * 0.22) * 0.016 - smoothMouseY * 0.045
+        : 0.45;
 
       camera.position.set(floatX, floatY, CAMERA_Z);
-      camera.lookAt(smoothMouseX * 0.03, -0.42 - smoothMouseY * 0.015, 0);
+      camera.lookAt(
+        advanceMotion ? smoothMouseX * 0.03 : 0,
+        advanceMotion ? -0.42 - smoothMouseY * 0.015 : -0.42,
+        0
+      );
 
+      const renderStart = performance.now();
       renderer.render(scene, camera);
+      const renderCostMs = performance.now() - renderStart;
+
+      // Auto-fallback to low-power static mode if hardware cannot keep up (e.g., emulated headless CPU)
+      if (!staticLowPowerMode && renderCostMs > 55) {
+        consecutiveSlowFrames++;
+        if (consecutiveSlowFrames >= 4) {
+          staticLowPowerMode = true;
+        }
+      } else {
+        consecutiveSlowFrames = 0;
+      }
     };
+
+    triggerStaticRepaint = () => {
+      if (disposed || !staticLowPowerMode || staticRenderPending) return;
+      staticRenderPending = true;
+      animId = requestAnimationFrame(() => {
+        staticRenderPending = false;
+        if (!disposed) stepAndRender(false);
+      });
+    };
+
+    const animate = () => {
+      if (disposed || document.hidden) return;
+      stepAndRender(!staticLowPowerMode);
+      if (!staticLowPowerMode) {
+        animId = requestAnimationFrame(animate);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(animId);
+      } else if (!disposed) {
+        lastFrameMs = performance.now();
+        if (staticLowPowerMode) {
+          stepAndRender(false);
+        } else {
+          animId = requestAnimationFrame(animate);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     animate();
 
     // Failsafe ready transition if textures load from browser cache synchronously
     const readyTimer = window.setTimeout(() => {
       if (!disposed) setReady(true);
-    }, 900);
-
-    // Phase 2: Silently upgrade Earth Day & Night to 8K only after idle on high-VRAM desktop GPUs
-    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-    const upgradeTimer = window.setTimeout(() => {
-      if (disposed || !full || !supports8K || navConn?.saveData) return;
-      const runUpgrade = () => {
-        if (disposed) return;
-        textureLoader.load("/textures/planets/earth_day_8k.webp", (hdDay) => {
-          if (disposed) {
-            hdDay.dispose();
-            return;
-          }
-          configureTex(hdDay, true);
-          const old = dayMap;
-          dayMap = hdDay;
-          earthMat.uniforms.dayTexture.value = hdDay;
-          old.dispose();
-        });
-        textureLoader.load("/textures/planets/earth_night_8k.webp", (hdNight) => {
-          if (disposed) {
-            hdNight.dispose();
-            return;
-          }
-          configureTex(hdNight, true);
-          const old = nightMap;
-          nightMap = hdNight;
-          earthMat.uniforms.nightTexture.value = hdNight;
-          old.dispose();
-        });
-      };
-      if (typeof window.requestIdleCallback === "function") {
-        window.requestIdleCallback(runUpgrade, { timeout: 3000 });
-      } else {
-        runUpgrade();
-      }
-    }, 2400);
+    }, 450);
 
     // ── Responsive Resize ─────────────────────────────────────────────
     const resizeObserver = new ResizeObserver(() => {
@@ -860,14 +922,17 @@ export default function CommandCenterGlobe({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (staticLowPowerMode) {
+        stepAndRender(false);
+      }
     });
     resizeObserver.observe(container);
 
     return () => {
       disposed = true;
       window.clearTimeout(readyTimer);
-      window.clearTimeout(upgradeTimer);
       window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
       renderer.dispose();
@@ -899,9 +964,9 @@ export default function CommandCenterGlobe({
       {/* 3D WebGL Canvas */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Subtle loading veil — fades away smoothly once WebGL is ready */}
+      {/* Subtle loading veil — fades away swiftly once core textures are ready */}
       <div
-        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#01030a] transition-opacity duration-1000 ${ready ? "opacity-0" : "opacity-100"
+        className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#01030a] transition-opacity duration-500 ${ready ? "opacity-0" : "opacity-100"
           }`}
       >
         <span className="font-mono text-[10px] tracking-[0.35em] text-slate-400/70 uppercase">
