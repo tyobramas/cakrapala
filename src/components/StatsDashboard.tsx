@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Users,
   Bot,
@@ -24,11 +24,13 @@ import {
 import { 
   subscribeVisitorLogs, 
   fetchVisitorLogsOnce, 
+  fetchVisitorServerCounts,
+  VISITOR_LOGS_PAGE_LIMIT,
   computeStatsSummary,
   trackVisitor 
 } from '../services/visitorTracker';
 import { app } from '../services/firebase';
-import type { VisitorRecord } from '../types/stats';
+import type { VisitorRecord, VisitorServerCounts } from '../types/stats';
 
 interface StatsDashboardProps {
   onBackToPortfolio: () => void;
@@ -37,35 +39,63 @@ interface StatsDashboardProps {
 
 export default function StatsDashboard({ onBackToPortfolio, onLock }: StatsDashboardProps) {
   const [logs, setLogs] = useState<VisitorRecord[]>([]);
+  const [serverCounts, setServerCounts] = useState<VisitorServerCounts | null>(null);
   const [loading, setLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [filterType, setFilterType] = useState<'all' | 'human' | 'vpn' | 'bot'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [simulatingVisit, setSimulatingVisit] = useState(false);
 
+  const refreshServerCounts = useCallback(async () => {
+    const counts = await fetchVisitorServerCounts();
+    if (counts) {
+      setServerCounts(counts);
+    }
+    return counts;
+  }, []);
+
   // Firestore Realtime Subscription
   useEffect(() => {
+    let active = true;
+    const syncCounts = () => {
+      fetchVisitorServerCounts().then((counts) => {
+        if (active && counts) {
+          setServerCounts(counts);
+        }
+      });
+    };
+
     const unsubscribe = subscribeVisitorLogs(
       (newLogs) => {
+        if (!active) return;
         setLogs(newLogs);
         setLoading(false);
         setLastRefreshed(new Date());
+        syncCounts();
       },
       (err) => {
         console.warn('[StatsDashboard] Realtime failed, fetching static once:', err);
         fetchVisitorLogsOnce().then((fallbackLogs) => {
+          if (!active) return;
           setLogs(fallbackLogs);
           setLoading(false);
+          syncCounts();
         });
       }
     );
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const handleManualRefresh = async () => {
     setLoading(true);
-    const freshLogs = await fetchVisitorLogsOnce();
+    const [freshLogs] = await Promise.all([
+      fetchVisitorLogsOnce(),
+      refreshServerCounts(),
+    ]);
     setLogs(freshLogs);
     setLoading(false);
     setLastRefreshed(new Date());
@@ -113,9 +143,14 @@ export default function StatsDashboard({ onBackToPortfolio, onLock }: StatsDashb
     });
   }, [logs, filterType, searchQuery]);
 
-  const humanPercent = summary.totalVisitors > 0 ? Math.round((summary.humanCount / summary.totalVisitors) * 100) : 0;
-  const botPercent = summary.totalVisitors > 0 ? Math.round((summary.botCount / summary.totalVisitors) * 100) : 0;
-  const vpnPercent = summary.totalVisitors > 0 ? Math.round((summary.vpnCount / summary.totalVisitors) * 100) : 0;
+  const displayTotalVisitors = serverCounts ? serverCounts.totalVisitors : summary.totalVisitors;
+  const displayHumanCount = serverCounts ? serverCounts.humanCount : summary.humanCount;
+  const displayBotCount = serverCounts ? serverCounts.botCount : summary.botCount;
+  const displayVpnCount = serverCounts ? serverCounts.vpnCount : summary.vpnCount;
+
+  const humanPercent = displayTotalVisitors > 0 ? Math.round((displayHumanCount / displayTotalVisitors) * 100) : 0;
+  const botPercent = displayTotalVisitors > 0 ? Math.round((displayBotCount / displayTotalVisitors) * 100) : 0;
+  const vpnPercent = displayTotalVisitors > 0 ? Math.round((displayVpnCount / displayTotalVisitors) * 100) : 0;
 
 function formatRelativeTime(timestamp: number, nowMs: number): string {
   const diffSec = Math.floor((nowMs - timestamp) / 1000);
@@ -213,11 +248,13 @@ function formatRelativeTime(timestamp: number, nowMs: number): string {
               </div>
             </div>
             <div className="text-3xl font-extrabold text-white tracking-tight">
-              {summary.totalVisitors.toLocaleString()}
+              {displayTotalVisitors.toLocaleString()}
             </div>
             <p className="text-xs text-slate-400 mt-2 flex items-center gap-1.5">
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-400" />
-              Tercatat di Firestore log
+              {displayTotalVisitors > logs.length
+                ? `Total Firestore (menampilkan ${logs.length} log terbaru)`
+                : 'Tercatat di Firestore log'}
             </p>
           </div>
 
@@ -230,7 +267,7 @@ function formatRelativeTime(timestamp: number, nowMs: number): string {
               </div>
             </div>
             <div className="text-3xl font-extrabold text-white tracking-tight flex items-baseline gap-2">
-              <span>{summary.humanCount.toLocaleString()}</span>
+              <span>{displayHumanCount.toLocaleString()}</span>
               <span className="text-sm font-semibold text-emerald-400 font-mono">({humanPercent}%)</span>
             </div>
             <div className="w-full bg-[#182033] h-2 rounded-full mt-3 overflow-hidden flex">
@@ -238,8 +275,8 @@ function formatRelativeTime(timestamp: number, nowMs: number): string {
               <div className="bg-purple-500 h-full rounded-full transition-all" style={{ width: `${botPercent}%` }} />
             </div>
             <p className="text-[11px] text-slate-400 mt-2 flex items-center justify-between font-mono">
-              <span className="text-emerald-400/90 font-medium">{summary.humanCount} Manusia</span>
-              <span className="text-purple-400/90 font-medium">{summary.botCount} Bot Crawler</span>
+              <span className="text-emerald-400/90 font-medium">{displayHumanCount.toLocaleString()} Manusia</span>
+              <span className="text-purple-400/90 font-medium">{displayBotCount.toLocaleString()} Bot Crawler</span>
             </p>
           </div>
 
@@ -252,13 +289,13 @@ function formatRelativeTime(timestamp: number, nowMs: number): string {
               </div>
             </div>
             <div className="text-3xl font-extrabold text-white tracking-tight flex items-baseline gap-2">
-              <span>{summary.vpnCount.toLocaleString()}</span>
+              <span>{displayVpnCount.toLocaleString()}</span>
               <span className="text-sm font-semibold text-amber-400 font-mono">({vpnPercent}%)</span>
             </div>
             <p className="text-xs text-slate-400 mt-2 flex items-center gap-1.5">
-              {summary.vpnCount > 0 ? (
+              {displayVpnCount > 0 ? (
                 <span className="text-amber-400/90 font-medium">
-                  {summary.vpnCount} IP teridentifikasi VPN/Tor relay
+                  {displayVpnCount.toLocaleString()} IP teridentifikasi VPN/Tor relay
                 </span>
               ) : (
                 <span className="text-slate-400">Belum ada deteksi IP VPN</span>
@@ -407,7 +444,11 @@ function formatRelativeTime(timestamp: number, nowMs: number): string {
                 Live Audit Logs Pengunjung
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Menampilkan rekaman log real-time dari Firestore ({filteredLogs.length} entri)
+                Menampilkan rekaman log real-time dari Firestore ({filteredLogs.length} entri
+                {displayTotalVisitors > VISITOR_LOGS_PAGE_LIMIT
+                  ? ` dari ${VISITOR_LOGS_PAGE_LIMIT} log terbaru`
+                  : ''}
+                )
               </p>
             </div>
 

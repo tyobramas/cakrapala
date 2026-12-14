@@ -58,3 +58,11 @@ export interface StatsSummary {
   deviceBreakdown: { desktop: number; mobile: number; tablet: number };
   botBreakdown: { [key: string]: number };
 }
+
+export interface VisitorServerCounts {
+  totalVisitors: number;
+  humanCount: number;
+  botCount: number;
+  vpnCount: number;
+  datacenterCount: number;
+}

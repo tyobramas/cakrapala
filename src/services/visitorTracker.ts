@@ -1,15 +1,18 @@
-import { 
-  collection, 
-  addDoc, 
-  query, 
-  orderBy, 
-  limit, 
-  getDocs, 
-  onSnapshot, 
-  Unsubscribe 
+import {
+  collection,
+  addDoc,
+  query,
+  orderBy,
+  limit,
+  where,
+  or,
+  getDocs,
+  getCountFromServer,
+  onSnapshot,
+  Unsubscribe
 } from 'firebase/firestore';
 import { db } from './firebase';
-import type { VisitorRecord, StatsSummary, CountryStat } from '../types/stats';
+import type { VisitorRecord, StatsSummary, CountryStat, VisitorServerCounts } from '../types/stats';
 
 // ─── Bot Signature Detection ────────────────────────────────────────────────
 interface BotRule {
@@ -301,6 +304,52 @@ export async function trackVisitor(currentPath: string = typeof window !== 'unde
 }
 
 // ─── Query & Aggregation Service ─────────────────────────────────────────────
+export const VISITOR_LOGS_PAGE_LIMIT = 250;
+
+/**
+ * Fetches exact collection-wide visitor counts from Firestore using server-side aggregation
+ * (`getCountFromServer`) so totals remain accurate beyond the 250-row log table window.
+ */
+export async function fetchVisitorServerCounts(): Promise<VisitorServerCounts | null> {
+  try {
+    const logsRef = collection(db, 'visitor_logs');
+    const totalSnap = await getCountFromServer(logsRef);
+    const totalVisitors = totalSnap.data().count;
+
+    const [botResult, vpnResult, datacenterResult] = await Promise.allSettled([
+      getCountFromServer(query(logsRef, where('isBot', '==', true))),
+      getCountFromServer(
+        query(
+          logsRef,
+          or(
+            where('isVpn', '==', true),
+            where('isProxy', '==', true),
+            where('isTor', '==', true)
+          )
+        )
+      ).catch(() => getCountFromServer(query(logsRef, where('isVpn', '==', true)))),
+      getCountFromServer(query(logsRef, where('isDatacenter', '==', true))),
+    ]);
+
+    const botCount = botResult.status === 'fulfilled' ? botResult.value.data().count : 0;
+    const humanCount = Math.max(0, totalVisitors - botCount);
+    const vpnCount = vpnResult.status === 'fulfilled' ? vpnResult.value.data().count : 0;
+    const datacenterCount =
+      datacenterResult.status === 'fulfilled' ? datacenterResult.value.data().count : 0;
+
+    return {
+      totalVisitors,
+      humanCount,
+      botCount,
+      vpnCount,
+      datacenterCount,
+    };
+  } catch (err) {
+    console.warn('[VisitorTracker] fetchVisitorServerCounts error:', err);
+    return null;
+  }
+}
+
 export function subscribeVisitorLogs(
   onLogs: (logs: VisitorRecord[]) => void,
   onError?: (error: Error) => void
@@ -308,7 +357,7 @@ export function subscribeVisitorLogs(
   const q = query(
     collection(db, 'visitor_logs'),
     orderBy('timestamp', 'desc'),
-    limit(250)
+    limit(VISITOR_LOGS_PAGE_LIMIT)
   );
 
   return onSnapshot(
@@ -335,7 +384,7 @@ export async function fetchVisitorLogsOnce(): Promise<VisitorRecord[]> {
     const q = query(
       collection(db, 'visitor_logs'),
       orderBy('timestamp', 'desc'),
-      limit(250)
+      limit(VISITOR_LOGS_PAGE_LIMIT)
     );
     const snap = await getDocs(q);
     return snap.docs.map((doc) => ({
