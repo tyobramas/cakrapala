@@ -19,32 +19,11 @@ import { spawnSync } from "node:child_process";
 const OUT_DIR = path.resolve(process.cwd(), "out");
 
 const UNUSED_MOBILE_FILES = [
-  "textures/landscape_meadow.jpg",
-  "textures/milkyway_galaxy.jpg",
-  "textures/planets/earth_8k.jpg",
-  "textures/planets/earth_specular.jpg",
-  "textures/planets/earth_clouds.jpg",
-  "textures/planets/earth_clouds.png",
-  "textures/planets/earth_hd.jpg",
-  "textures/planets/earth_night_4k.png",
-  "textures/planets/earth_night_hi.jpg",
-  "textures/planets/earth_night_hq.jpg",
   "textures/planets/galaxy.jpg",
-  "mobile/card-skymap.jpg",
-  "mobile/card-solarsystem.jpg",
-  "mobile/card-satellites.jpg",
-  "mobile/card-codex.jpg",
-  "mobile/card-asteroids.jpg",
-  "mobile/card-copilot.jpg",
   "cakrapala.png",
   "cakrapala-logo.webp",
   "cakrapala1.png",
   "banner.png",
-  "vercel.svg",
-  "next.svg",
-  "globe.svg",
-  "file.svg",
-  "window.svg",
 ];
 
 // Essential core & Frame-0 4K hero textures kept directly inside the APK so offline boot renders crisp on frame 0
@@ -66,7 +45,7 @@ const KEEP_BUNDLED_TEXTURES = new Set([
 // Directories & heavy files inside `out/textures/` moved to on-demand first-launch download
 function classifyRemoteAsset(relPath) {
   if (KEEP_BUNDLED_TEXTURES.has(relPath)) return null;
-  if (relPath.startsWith("textures/satellites/")) return null; // tiny SVGs (<3 KB)
+  if (relPath.startsWith("textures/satellites/")) return null; // lightweight spacecraft WebP sprites
   if (
     relPath === "textures/milkyway_8k.webp" ||
     relPath === "textures/planets/earth_day_8k.webp" ||
@@ -75,7 +54,6 @@ function classifyRemoteAsset(relPath) {
     return "8K Ultra-HD Sky & Earth";
   }
   if (relPath === "textures/milkyway.jpg") return "Deep-Space Starbox";
-  if (relPath.startsWith("textures/milkyway-cube/")) return "Deep-Space Starbox";
   if (relPath.startsWith("textures/constellations/")) return "Constellation Atlas (88)";
   if (relPath.startsWith("textures/moons/")) {
     if (relPath.endsWith(".webp")) return null; // Lightweight 1K WebP moon surfaces (~500 KB total) stay bundled offline
@@ -87,9 +65,7 @@ function classifyRemoteAsset(relPath) {
       relPath === "textures/planets/earth_clouds_8k.webp" ||
       relPath === "textures/planets/earth_normal_8k.webp" ||
       relPath === "textures/planets/earth_specular_8k.webp" ||
-      relPath === "textures/planets/earth_4k.jpg" ||
-      relPath === "textures/planets/earth_bump.jpg" ||
-      relPath === "textures/planets/earth_clouds2.jpg"
+      relPath === "textures/planets/earth_4k.jpg"
     ) {
       return "__PRUNE__";
     }
