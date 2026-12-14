@@ -14,6 +14,7 @@ import { usePathname } from "next/navigation";
 import Image from "next/image";
 import dynamic from "next/dynamic";
 import { Menu, X, Sparkles, ArrowUpRight } from "lucide-react";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 const AstronomyTerminal = dynamic(
   () => import("@/components/ai/AstronomyTerminal"),
@@ -125,15 +126,17 @@ export default function NavbarArc() {
 
         {/* ── Right Actions ──────────────────────────────────────────── */}
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setIsAiOpen(true)}
-            className="group inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 py-2 text-[11px] font-medium tracking-[0.12em] text-white/90 uppercase backdrop-blur-xl transition-all duration-300 hover:border-white/30 hover:bg-white/[0.11] hover:shadow-[0_0_24px_rgba(148,197,255,0.18)]"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-sky-300/90 transition-transform duration-300 group-hover:scale-110" />
-            <span className="hidden sm:inline">AI Co-Pilot</span>
-            <span className="sm:hidden">AI</span>
-          </button>
+          {AI_COPILOT_ENABLED && (
+            <button
+              type="button"
+              onClick={() => setIsAiOpen(true)}
+              className="group inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 py-2 text-[11px] font-medium tracking-[0.12em] text-white/90 uppercase backdrop-blur-xl transition-all duration-300 hover:border-white/30 hover:bg-white/[0.11] hover:shadow-[0_0_24px_rgba(148,197,255,0.18)]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-sky-300/90 transition-transform duration-300 group-hover:scale-110" />
+              <span className="hidden sm:inline">AI Co-Pilot</span>
+              <span className="sm:hidden">AI</span>
+            </button>
+          )}
 
           {/* Mobile Menu Toggle */}
           <button
@@ -184,7 +187,7 @@ export default function NavbarArc() {
         </div>
       )}
 
-      {isAiOpen && (
+      {AI_COPILOT_ENABLED && isAiOpen && (
         <AstronomyTerminal isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
       )}
     </header>

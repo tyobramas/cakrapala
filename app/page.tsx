@@ -2,14 +2,18 @@ import type { Metadata } from "next";
 import NavbarArc from "@/components/landing/NavbarArc";
 import HeroOrbital from "@/components/landing/HeroOrbital";
 import HomeExperienceRouter from "@/components/landing/HomeExperienceRouter";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 export const metadata: Metadata = {
   title:
     process.env.BUILD_TARGET === "mobile"
       ? "Bumantara — Deep Space Observatory"
-      : "Cakrapala — Deep Space Observatory & AI Astrophysics Co-Pilot",
-  description:
-    "Interactive deep space planetary observatory with photorealistic 3D Earth horizon, real-time satellite tracking, Keplerian orrery, and AI astrophysics companion.",
+      : AI_COPILOT_ENABLED
+        ? "Cakrapala — Deep Space Observatory & AI Astrophysics Co-Pilot"
+        : "Cakrapala — Deep Space Observatory",
+  description: AI_COPILOT_ENABLED
+    ? "Interactive deep space planetary observatory with photorealistic 3D Earth horizon, real-time satellite tracking, Keplerian orrery, and AI astrophysics companion."
+    : "Interactive deep space planetary observatory with photorealistic 3D Earth horizon, real-time satellite tracking, Keplerian orrery, and live sky astrometry.",
 };
 
 export default async function LandingPage() {

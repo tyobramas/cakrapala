@@ -130,7 +130,7 @@ const MODULES: ModuleCard[] = [
     sysCode: "SYS-05 // SPACE CODEX",
     title: "Universal Codex",
     subtitle: "ASTRONOMICAL ALMANAC & LEXICON",
-    description: "Interactive astrophysics encyclopedia with certified IAU definitions, orbital formulas, and integrated SYS-AI terminal queries.",
+    description: "Interactive astrophysics encyclopedia with certified IAU definitions, orbital formulas, and observational astrophysics notes.",
     href: "/codex",
     badge: "IAU ENCYCLOPEDIA",
     badgeColor: "bg-sky-500/15 text-sky-300 border-sky-500/40",
@@ -141,11 +141,11 @@ const MODULES: ModuleCard[] = [
     telemetry: [
       { label: "ENTRIES", value: "50+ ASTRONOMY TERMS" },
       { label: "DOMAINS", value: "6 SCIENTIFIC FIELDS" },
-      { label: "AI BRIDGE", value: "SYS-AI TERMINAL" },
+      { label: "EPOCH", value: "J2000.0 VERIFIED" },
     ],
     features: [
       "100% English Verified Definitions",
-      "Direct 1-Click SYS-AI Query Bridge",
+      "Certified Orbital Mechanics Equations",
     ],
   },
 ];

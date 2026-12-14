@@ -33,6 +33,7 @@ import {
   Shield,
 } from "lucide-react";
 import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 import { SATELLITE_CATALOG } from "@/lib/satellites/satelliteCatalog";
 
 // Dynamic import to avoid SSR issues with Three.js
@@ -348,16 +349,18 @@ export default function HeroSection() {
           <div className="mt-4 flex flex-col items-center gap-3">
 
             {/* AI Launch Button */}
-            <button
-              onClick={() => setIsAiModalOpen(true)}
-              className="flex items-center gap-2.5 px-6 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/15 via-indigo-500/15 to-cyan-500/15 hover:from-cyan-500/30 hover:to-indigo-500/30 border border-cyan-500/40 hover:border-cyan-300 text-cyan-200 font-mono font-bold text-xs shadow-[0_0_30px_rgba(6,182,212,0.2)] hover:shadow-[0_0_50px_rgba(6,182,212,0.4)] transition-all group cursor-pointer"
-            >
-              <Bot className="w-4 h-4 text-cyan-400 animate-pulse group-hover:scale-110 transition-transform" />
-              <span>LAUNCH AI ASTRO-TERMINAL</span>
-              <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                ONLINE
-              </span>
-            </button>
+            {AI_COPILOT_ENABLED && (
+              <button
+                onClick={() => setIsAiModalOpen(true)}
+                className="flex items-center gap-2.5 px-6 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/15 via-indigo-500/15 to-cyan-500/15 hover:from-cyan-500/30 hover:to-indigo-500/30 border border-cyan-500/40 hover:border-cyan-300 text-cyan-200 font-mono font-bold text-xs shadow-[0_0_30px_rgba(6,182,212,0.2)] hover:shadow-[0_0_50px_rgba(6,182,212,0.4)] transition-all group cursor-pointer"
+              >
+                <Bot className="w-4 h-4 text-cyan-400 animate-pulse group-hover:scale-110 transition-transform" />
+                <span>LAUNCH AI ASTRO-TERMINAL</span>
+                <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  ONLINE
+                </span>
+              </button>
+            )}
 
             {/* Module Quick-Access Dock */}
             <div className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-[#080d1a]/60 border border-slate-800/50 backdrop-blur-2xl">
@@ -367,7 +370,9 @@ export default function HeroSection() {
                 { icon: Crosshair, label: "NEO", href: "/asteroids", color: "text-red-400 hover:text-red-300", glow: "hover:shadow-[0_0_15px_rgba(239,68,68,0.3)]" },
                 { icon: Satellite, label: "SAT", href: "/satellites", color: "text-cyan-400 hover:text-cyan-300", glow: "hover:shadow-[0_0_15px_rgba(6,182,212,0.3)]" },
                 { icon: BookOpen, label: "CODEX", href: "/codex", color: "text-blue-400 hover:text-blue-300", glow: "hover:shadow-[0_0_15px_rgba(59,130,246,0.3)]" },
-                { icon: Bot, label: "SYS-AI", href: "#", color: "text-purple-400 hover:text-purple-300", glow: "hover:shadow-[0_0_15px_rgba(168,85,247,0.3)]", onClick: () => setIsAiModalOpen(true) },
+                ...(AI_COPILOT_ENABLED
+                  ? [{ icon: Bot, label: "SYS-AI", href: "#", color: "text-purple-400 hover:text-purple-300", glow: "hover:shadow-[0_0_15px_rgba(168,85,247,0.3)]", onClick: () => setIsAiModalOpen(true) }]
+                  : []),
               ].map((item) => (
                 <Link
                   key={item.label}
@@ -463,7 +468,9 @@ export default function HeroSection() {
               {[
                 { label: "Astrometric J2000.0", value: "100%", color: "from-emerald-500 to-cyan-400", width: "100%" },
                 { label: "SGP4 Orbital Engine", value: "ACTIVE", color: "from-cyan-500 to-blue-400", width: "100%" },
-                { label: "Deep Space AI Co-Pilot", value: "ONLINE", color: "from-indigo-500 to-purple-400", width: "100%" },
+                ...(AI_COPILOT_ENABLED
+                  ? [{ label: "Deep Space AI Co-Pilot", value: "ONLINE", color: "from-indigo-500 to-purple-400", width: "100%" }]
+                  : []),
                 { label: "NeoWs Asteroid Feed", value: "SYNCED", color: "from-amber-500 to-orange-400", width: "92%" },
               ].map((item) => (
                 <div key={item.label}>
@@ -509,11 +516,13 @@ export default function HeroSection() {
       </div>
 
       {/* ── AI Astronomy Terminal Modal ───────────────────────────────── */}
-      <AstronomyTerminal
-        isOpen={isAiModalOpen}
-        onClose={() => setIsAiModalOpen(false)}
-        initialPrompt=""
-      />
+      {AI_COPILOT_ENABLED && (
+        <AstronomyTerminal
+          isOpen={isAiModalOpen}
+          onClose={() => setIsAiModalOpen(false)}
+          initialPrompt=""
+        />
+      )}
 
       {/* ── HUD Card Styles ──────────────────────────────────────────── */}
       <style jsx>{`

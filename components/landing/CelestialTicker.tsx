@@ -5,6 +5,7 @@
  */
 
 import { Sparkles, Radio, Orbit, Globe, Cpu, ShieldCheck } from "lucide-react";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 export default function CelestialTicker() {
   const TICKER_ITEMS = [
@@ -12,7 +13,9 @@ export default function CelestialTicker() {
     { icon: Orbit, text: "J2000.0 KEPLERIAN EPHEMERIS: Heliocentric Planetary Coordinates with Sub-arcsecond Precision" },
     { icon: Sparkles, text: "YALE BSC5 STAR MATRIX: 2,887 Naked-Eye Stars & 89 International Astronomical Union (IAU) Constellations" },
     { icon: Globe, text: "WGS-84 TOPOCENTRIC HORIZON: Real-time Azimuth, Altitude & Solar/Lunar Direction Vectors" },
-    { icon: Cpu, text: "IBM GRANITE ASTROPHYSICS CO-PILOT: Multilingual Deep Space NLP & Natural Voice Assistant" },
+    ...(AI_COPILOT_ENABLED
+      ? [{ icon: Cpu, text: "IBM GRANITE ASTROPHYSICS CO-PILOT: Multilingual Deep Space NLP & Natural Voice Assistant" }]
+      : [{ icon: Cpu, text: "VSOP87 & SGP4 TELEMETRY ENGINE: Real-Time Offline Ephemeris & Satellite Propagation" }]),
   ];
 
   return (

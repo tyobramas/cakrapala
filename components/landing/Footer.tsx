@@ -7,6 +7,7 @@
 
 import Link from "next/link";
 import Image from "next/image";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 import {
   Orbit,
   Sparkles,
@@ -189,10 +190,12 @@ export default function Footer() {
                 <strong className="text-emerald-300 font-bold block">CesiumJS 1.144</strong>
               </div>
 
-              <div>
-                <span className="text-[9px] text-slate-500 uppercase block">Astrophysics AI Agent</span>
-                <strong className="text-amber-300 font-bold block">Deep Space AI Flight Director</strong>
-              </div>
+              {AI_COPILOT_ENABLED && (
+                <div>
+                  <span className="text-[9px] text-slate-500 uppercase block">Astrophysics AI Agent</span>
+                  <strong className="text-amber-300 font-bold block">Deep Space AI Flight Director</strong>
+                </div>
+              )}
 
               <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-500 flex items-center justify-between">
                 <span>EPOCH</span>
@@ -205,7 +208,10 @@ export default function Footer() {
         {/* ── Bottom Copyright Bar ─────────────────────────────────────────────── */}
         <div className="border-t border-slate-800/80 pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-slate-500 text-[11px]">
           <div>
-            &copy; {new Date().getFullYear()} <strong className="text-slate-300">Cakrapala</strong> &bull; NASA Deep Space Observatory &amp; Planetary Defense AI Terminal.
+            &copy; {new Date().getFullYear()} <strong className="text-slate-300">Cakrapala</strong> &bull;{" "}
+            {AI_COPILOT_ENABLED
+              ? "NASA Deep Space Observatory & Planetary Defense AI Terminal."
+              : "Deep Space Observatory & Planetary Defense Telemetry."}
           </div>
 
           <div className="flex items-center gap-3">

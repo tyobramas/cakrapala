@@ -7,6 +7,7 @@
  */
 
 import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 export default function GraniteAIAssistant({
   isOpen,
@@ -17,6 +18,10 @@ export default function GraniteAIAssistant({
   onClose: () => void;
   initialQuery?: string;
 }) {
+  if (!AI_COPILOT_ENABLED) {
+    return null;
+  }
+
   return (
     <AstronomyTerminal
       isOpen={isOpen}

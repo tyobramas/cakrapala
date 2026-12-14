@@ -27,6 +27,7 @@ import {
   Terminal,
 } from "lucide-react";
 import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 export default function Navbar() {
   const pathname = usePathname();
@@ -185,17 +186,19 @@ export default function Navbar() {
         {/* ── Right: AI Terminal, Telemetry Clock & Mobile Drawer Toggle ───── */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 font-mono">
           {/* AI Terminal Trigger Button */}
-          <button
-            type="button"
-            onClick={() => setIsAiTerminalOpen(true)}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/50 hover:border-cyan-300 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.2)] hover:shadow-[0_0_18px_rgba(6,182,212,0.4)] transition-all font-bold text-[10px] sm:text-[11px] cursor-pointer shrink-0"
-            title="Open AI Astro-Terminal"
-          >
-            <Terminal className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
-            <span className="hidden md:inline">AI TERMINAL</span>
-            <span className="inline md:hidden">AI</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-          </button>
+          {AI_COPILOT_ENABLED && (
+            <button
+              type="button"
+              onClick={() => setIsAiTerminalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/50 hover:border-cyan-300 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.2)] hover:shadow-[0_0_18px_rgba(6,182,212,0.4)] transition-all font-bold text-[10px] sm:text-[11px] cursor-pointer shrink-0"
+              title="Open AI Astro-Terminal"
+            >
+              <Terminal className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+              <span className="hidden md:inline">AI TERMINAL</span>
+              <span className="inline md:hidden">AI</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+            </button>
+          )}
 
           {/* Live Telemetry Clock Pill */}
           <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#060b18]/90 border border-slate-700/80 text-slate-300 shadow-md backdrop-blur-xl shrink-0">
@@ -235,21 +238,23 @@ export default function Navbar() {
           </div>
 
           {/* AI Terminal Quick Launcher in Mobile Drawer */}
-          <button
-            onClick={() => {
-              setIsMobileMenuOpen(false);
-              setIsAiTerminalOpen(true);
-            }}
-            className="w-full mb-2 p-2.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 border border-cyan-500/50 text-cyan-200 font-bold text-xs flex items-center justify-between shadow-[0_0_15px_rgba(6,182,212,0.25)]"
-          >
-            <div className="flex items-center gap-2.5">
-              <Terminal className="w-4 h-4 text-cyan-400 animate-pulse" />
-              <span>LAUNCH AI ASTRO-TERMINAL</span>
-            </div>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-              SYS-AI
-            </span>
-          </button>
+          {AI_COPILOT_ENABLED && (
+            <button
+              onClick={() => {
+                setIsMobileMenuOpen(false);
+                setIsAiTerminalOpen(true);
+              }}
+              className="w-full mb-2 p-2.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 border border-cyan-500/50 text-cyan-200 font-bold text-xs flex items-center justify-between shadow-[0_0_15px_rgba(6,182,212,0.25)]"
+            >
+              <div className="flex items-center gap-2.5">
+                <Terminal className="w-4 h-4 text-cyan-400 animate-pulse" />
+                <span>LAUNCH AI ASTRO-TERMINAL</span>
+              </div>
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                SYS-AI
+              </span>
+            </button>
+          )}
 
           <div className="grid grid-cols-1 gap-1.5">
             {NAV_ITEMS.map((item) => {
@@ -301,10 +306,12 @@ export default function Navbar() {
       )}
 
       {/* ── Global Astronomy Terminal Modal ───────────────────────────────── */}
-      <AstronomyTerminal
-        isOpen={isAiTerminalOpen}
-        onClose={() => setIsAiTerminalOpen(false)}
-      />
+      {AI_COPILOT_ENABLED && (
+        <AstronomyTerminal
+          isOpen={isAiTerminalOpen}
+          onClose={() => setIsAiTerminalOpen(false)}
+        />
+      )}
     </header>
   );
 }

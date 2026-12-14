@@ -47,6 +47,7 @@ import {
 } from "@/lib/astronomy/spaceCodexData";
 import { formatReadableFormula } from "@/lib/astronomy/codexFormatting";
 import AstronomyTerminal from "@/components/ai/AstronomyTerminal";
+import { AI_COPILOT_ENABLED } from "@/lib/ai/featureFlags";
 
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
   Rocket,
@@ -344,14 +345,16 @@ function DesktopSpaceCodexContainer() {
                 <span className="hidden sm:inline">{isBookmarked ? "Saved" : "Save"}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleLaunchAi(entry)}
-                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-400/15 px-3 font-mono text-[10px] font-medium text-sky-200 transition-all hover:bg-sky-400/25 hover:text-white"
-              >
-                <Bot className="h-3.5 w-3.5" />
-                <span>Ask AI</span>
-              </button>
+              {AI_COPILOT_ENABLED && (
+                <button
+                  type="button"
+                  onClick={() => handleLaunchAi(entry)}
+                  className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-400/15 px-3 font-mono text-[10px] font-medium text-sky-200 transition-all hover:bg-sky-400/25 hover:text-white"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>Ask AI</span>
+                </button>
+              )}
 
               {mobileSheetOpen && (
                 <button
@@ -591,17 +594,19 @@ function DesktopSpaceCodexContainer() {
               <span className="hidden sm:inline tabular-nums">{bookmarks.length}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setAiInitialPrompt("");
-                setIsAiTerminalOpen(true);
-              }}
-              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-400/12 px-3 font-mono text-[10px] font-medium text-sky-200 transition-colors hover:bg-sky-400/22 hover:text-white"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">AI Brief</span>
-            </button>
+            {AI_COPILOT_ENABLED && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAiInitialPrompt("");
+                  setIsAiTerminalOpen(true);
+                }}
+                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-400/12 px-3 font-mono text-[10px] font-medium text-sky-200 transition-colors hover:bg-sky-400/22 hover:text-white"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">AI Brief</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -848,11 +853,13 @@ function DesktopSpaceCodexContainer() {
       )}
 
       {/* Cakrapala AI Terminal Bridge */}
-      <AstronomyTerminal
-        isOpen={isAiTerminalOpen}
-        onClose={() => setIsAiTerminalOpen(false)}
-        initialPrompt={aiInitialPrompt}
-      />
+      {AI_COPILOT_ENABLED && (
+        <AstronomyTerminal
+          isOpen={isAiTerminalOpen}
+          onClose={() => setIsAiTerminalOpen(false)}
+          initialPrompt={aiInitialPrompt}
+        />
+      )}
     </div>
   );
 }
