@@ -66,7 +66,6 @@ const KEEP_BUNDLED_TEXTURES = new Set([
 // Directories & heavy files inside `out/textures/` moved to on-demand first-launch download
 function classifyRemoteAsset(relPath) {
   if (KEEP_BUNDLED_TEXTURES.has(relPath)) return null;
-  if (relPath.startsWith("textures/hero/")) return "__PRUNE__";
   if (relPath.startsWith("textures/satellites/")) return null; // tiny SVGs (<3 KB)
   if (
     relPath === "textures/milkyway_8k.webp" ||

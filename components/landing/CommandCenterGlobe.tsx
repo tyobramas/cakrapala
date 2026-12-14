@@ -105,7 +105,7 @@ export default function CommandCenterGlobe({
 
     const pixelRatio = isSoftwareRenderer
       ? 1
-      : Math.min(window.devicePixelRatio || 1, 1.75);
+      : Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setClearColor(0x01030a, 1);
@@ -116,9 +116,13 @@ export default function CommandCenterGlobe({
 
     const maxAniso = isSoftwareRenderer
       ? 1
-      : Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+      : Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
+    const supports8K = renderer.capabilities.maxTextureSize >= 8192;
 
-    // ── Lightweight Web Hero Texture Pipeline (~1.1 MB total vs ~8.9 MB) ──
+    // ── Two-Stage Ultra-HD Texture Pipeline ─────────────────────────────
+    // Stage 1: Crisp 4K Earth + 2K Clouds + 4K Milky Way for instant sharp first paint
+    // Stage 2: Seamless 8K Blue Marble, Black Marble, 8K Normal, 8K Specular, 4K Clouds & 8K Milky Way
+    //          loaded right after first paint on real hardware GPUs (skipped on software renderers).
     let loadedCoreCount = 0;
     let triggerStaticRepaint = () => {};
     const markCoreLoaded = () => {
@@ -144,9 +148,9 @@ export default function CommandCenterGlobe({
       return tex;
     };
 
-    const dayMap = configureTex(
+    let dayMap = configureTex(
       textureLoader.load(
-        "/textures/hero/earth_day_hero.webp",
+        "/textures/planets/earth_day_4k.webp",
         markCoreLoaded,
         undefined,
         markCoreLoaded
@@ -154,9 +158,9 @@ export default function CommandCenterGlobe({
       true
     );
 
-    const nightMap = configureTex(
+    let nightMap = configureTex(
       textureLoader.load(
-        "/textures/hero/earth_night_hero.webp",
+        "/textures/planets/earth_night_4k.webp",
         markAuxLoaded,
         undefined,
         markAuxLoaded
@@ -164,9 +168,9 @@ export default function CommandCenterGlobe({
       true
     );
 
-    const cloudMap = configureTex(
+    let cloudMap = configureTex(
       textureLoader.load(
-        "/textures/hero/earth_clouds_hero.webp",
+        "/textures/planets/earth_clouds_2k.webp",
         markAuxLoaded,
         undefined,
         markAuxLoaded
@@ -174,7 +178,7 @@ export default function CommandCenterGlobe({
       false
     );
 
-    const specMap = configureTex(
+    let specMap = configureTex(
       textureLoader.load(
         "/textures/planets/earth_water_mask.png",
         markAuxLoaded,
@@ -184,10 +188,12 @@ export default function CommandCenterGlobe({
       false
     );
 
+    let normalMap: THREE.Texture | null = null;
+
     // ── Seamless 360° Equirectangular Milky Way Dome (Zero Cube Face Seams!) ──
-    const skyMap = configureTex(
+    let skyMap = configureTex(
       textureLoader.load(
-        "/textures/hero/milkyway_hero.webp",
+        "/textures/milkyway_4k.webp",
         markCoreLoaded,
         undefined,
         markCoreLoaded
@@ -198,9 +204,13 @@ export default function CommandCenterGlobe({
     const celestialGroup = new THREE.Group();
     scene.add(celestialGroup);
 
-    const segW = isSoftwareRenderer ? 64 : 96;
-    const segH = isSoftwareRenderer ? 48 : 64;
-    const skyDomeGeo = new THREE.SphereGeometry(900, isSoftwareRenderer ? 32 : 48, isSoftwareRenderer ? 24 : 32);
+    const segW = isSoftwareRenderer ? 64 : 128;
+    const segH = isSoftwareRenderer ? 48 : 96;
+    const skyDomeGeo = new THREE.SphereGeometry(
+      900,
+      isSoftwareRenderer ? 32 : 64,
+      isSoftwareRenderer ? 24 : 48
+    );
     const skyDomeMat = new THREE.ShaderMaterial({
       uniforms: {
         uSkyMap: { value: skyMap },
@@ -249,7 +259,7 @@ export default function CommandCenterGlobe({
     celestialGroup.add(skyDome);
 
     // ── Razor-Sharp Native-DPI GLSL Pinpoint Starfield ────────────────
-    const starCount = isSoftwareRenderer ? (full ? 1600 : 800) : full ? 3800 : 1800;
+    const starCount = isSoftwareRenderer ? (full ? 1600 : 800) : full ? 5200 : 2200;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
     const starSizes = new Float32Array(starCount);
@@ -420,9 +430,11 @@ export default function CommandCenterGlobe({
       uniforms: {
         dayTexture: { value: dayMap },
         nightTexture: { value: nightMap },
+        normalMap: { value: specMap },
         specularMap: { value: specMap },
         cloudTexture: { value: cloudMap },
         uSunDirection: { value: sunDirection },
+        uUseNormalMap: { value: 0.0 },
         uCloudDriftU: { value: 0.0 },
       },
       vertexShader: `
@@ -455,9 +467,11 @@ export default function CommandCenterGlobe({
       fragmentShader: `
         uniform sampler2D dayTexture;
         uniform sampler2D nightTexture;
+        uniform sampler2D normalMap;
         uniform sampler2D specularMap;
         uniform sampler2D cloudTexture;
         uniform vec3 uSunDirection;
+        uniform float uUseNormalMap;
         uniform float uCloudDriftU;
 
         varying vec3 vWorldNormal;
@@ -475,13 +489,20 @@ export default function CommandCenterGlobe({
           float waterMask = smoothstep(0.18, 0.65, texture2D(specularMap, vUv).r);
           float landMask = 1.0 - waterMask;
 
-          // 1. Lightweight micro-relief normal perturbation derived from day-map albedo gradient on land
+          // 1. Tangent-space 8K topographic normal mapping when available, crisp 4K micro-relief on frame 0
           vec3 albedo = texture2D(dayTexture, vUv).rgb;
-          vec2 stepUv = vec2(0.00035, 0.00035);
-          float hC = dot(albedo, vec3(0.299, 0.587, 0.114));
-          float hU = dot(texture2D(dayTexture, vUv + vec2(stepUv.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114));
-          float hV = dot(texture2D(dayTexture, vUv + vec2(0.0, stepUv.y)).rgb, vec3(0.299, 0.587, 0.114));
-          vec3 N = normalize(N0 - T * (hU - hC) * 0.65 * landMask - B * (hV - hC) * 0.65 * landMask);
+          vec3 N = N0;
+          if (uUseNormalMap > 0.5) {
+            vec3 mapN = texture2D(normalMap, vUv).xyz * 2.0 - 1.0;
+            mapN.xy *= 0.85 * landMask;
+            N = normalize(T * mapN.x + B * mapN.y + N0 * max(mapN.z, 0.25));
+          } else {
+            vec2 stepUv = vec2(0.00035, 0.00035);
+            float hC = dot(albedo, vec3(0.299, 0.587, 0.114));
+            float hU = dot(texture2D(dayTexture, vUv + vec2(stepUv.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114));
+            float hV = dot(texture2D(dayTexture, vUv + vec2(0.0, stepUv.y)).rgb, vec3(0.299, 0.587, 0.114));
+            N = normalize(N0 - T * (hU - hC) * 0.65 * landMask - B * (hV - hC) * 0.65 * landMask);
+          }
 
           float rawNL = dot(N0, uSunDirection);
           float dotNL = dot(N, uSunDirection);
@@ -913,6 +934,88 @@ export default function CommandCenterGlobe({
       if (!disposed) setReady(true);
     }, 450);
 
+    // Phase 2: Seamlessly upgrade Earth & Milky Way to full 8K Ultra-HD on real hardware GPUs
+    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    const upgradeTimer = window.setTimeout(() => {
+      if (disposed || !full || isSoftwareRenderer || !supports8K || navConn?.saveData) {
+        return;
+      }
+
+      textureLoader.load("/textures/milkyway_8k.webp", (hdSky) => {
+        if (disposed) {
+          hdSky.dispose();
+          return;
+        }
+        configureTex(hdSky, true);
+        const old = skyMap;
+        skyMap = hdSky;
+        skyDomeMat.uniforms.uSkyMap.value = hdSky;
+        old.dispose();
+      });
+
+      textureLoader.load("/textures/planets/earth_day_8k.webp", (hdDay) => {
+        if (disposed) {
+          hdDay.dispose();
+          return;
+        }
+        configureTex(hdDay, true);
+        const old = dayMap;
+        dayMap = hdDay;
+        earthMat.uniforms.dayTexture.value = hdDay;
+        old.dispose();
+      });
+
+      textureLoader.load("/textures/planets/earth_night_8k.webp", (hdNight) => {
+        if (disposed) {
+          hdNight.dispose();
+          return;
+        }
+        configureTex(hdNight, true);
+        const old = nightMap;
+        nightMap = hdNight;
+        earthMat.uniforms.nightTexture.value = hdNight;
+        old.dispose();
+      });
+
+      textureLoader.load("/textures/planets/earth_clouds_4k.webp", (hdClouds) => {
+        if (disposed) {
+          hdClouds.dispose();
+          return;
+        }
+        configureTex(hdClouds, false);
+        const old = cloudMap;
+        cloudMap = hdClouds;
+        earthMat.uniforms.cloudTexture.value = hdClouds;
+        cloudMat.uniforms.cloudTexture.value = hdClouds;
+        old.dispose();
+      });
+
+      textureLoader.load("/textures/planets/earth_normal_8k.webp", (hdNormal) => {
+        if (disposed) {
+          hdNormal.dispose();
+          return;
+        }
+        configureTex(hdNormal, false);
+        const old = normalMap;
+        normalMap = hdNormal;
+        earthMat.uniforms.normalMap.value = hdNormal;
+        earthMat.uniforms.uUseNormalMap.value = 1.0;
+        old?.dispose();
+      });
+
+      textureLoader.load("/textures/planets/earth_specular_8k.webp", (hdSpec) => {
+        if (disposed) {
+          hdSpec.dispose();
+          return;
+        }
+        configureTex(hdSpec, false);
+        const old = specMap;
+        specMap = hdSpec;
+        earthMat.uniforms.specularMap.value = hdSpec;
+        old.dispose();
+      });
+    }, 700);
+
     // ── Responsive Resize ─────────────────────────────────────────────
     const resizeObserver = new ResizeObserver(() => {
       if (!container) return;
@@ -931,6 +1034,7 @@ export default function CommandCenterGlobe({
     return () => {
       disposed = true;
       window.clearTimeout(readyTimer);
+      window.clearTimeout(upgradeTimer);
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       cancelAnimationFrame(animId);
@@ -952,6 +1056,7 @@ export default function CommandCenterGlobe({
       nightMap.dispose();
       cloudMap.dispose();
       specMap.dispose();
+      normalMap?.dispose();
       skyMap.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
