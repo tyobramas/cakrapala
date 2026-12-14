@@ -8,38 +8,21 @@ export default function VisitorTelemetryTracker() {
 
   useEffect(() => {
     if (!pathname) return;
-    let cancelled = false;
-    let idleId: number | null = null;
+    const cleanPath = pathname.replace(/\/+$/, "") || "/";
+    if (cleanPath === "/stats" || cleanPath === "/admin") return;
 
-    const sendTelemetry = () => {
-      if (cancelled) return;
+    // Short post-first-paint yield (250ms) keeps Firebase out of synchronous hydration
+    // while reliably recording every real visit — even when users navigate quickly.
+    const timer = window.setTimeout(() => {
       void import("@/src/services/visitorTracker")
-        .then(({ trackVisitor }) => {
-          if (!cancelled) {
-            return trackVisitor(pathname);
-          }
-        })
+        .then(({ trackVisitor }) => trackVisitor(cleanPath))
         .catch((err) => {
           console.debug("[Telemetry] Background visitor tracking skipped:", err);
         });
-    };
-
-    // Defer Firebase SDK import until after first paint & idle so initial load TBT/bundle stay minimal
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      if (typeof window.requestIdleCallback === "function") {
-        idleId = window.requestIdleCallback(sendTelemetry, { timeout: 3000 });
-      } else {
-        sendTelemetry();
-      }
-    }, 2500);
+    }, 250);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
-      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
-        window.cancelIdleCallback(idleId);
-      }
     };
   }, [pathname]);
 

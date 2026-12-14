@@ -140,7 +140,7 @@ async function fetchGeoAndSecurityData() {
   // Attempt 1: api.ipquery.io (Comprehensive VPN, Tor, Proxy, Datacenter, and Geo)
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
+    const timeoutId = setTimeout(() => controller.abort(), 2200);
 
     const res = await fetch('https://api.ipquery.io/?format=json', {
       signal: controller.signal,
@@ -172,7 +172,7 @@ async function fetchGeoAndSecurityData() {
   // Attempt 2: Fallback to ipwhois.app (Geo + ISP)
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
+    const timeoutId = setTimeout(() => controller.abort(), 2200);
 
     const res = await fetch('https://ipwhois.app/json/', {
       signal: controller.signal,
@@ -221,6 +221,7 @@ async function fetchGeoAndSecurityData() {
 // ─── Deduplication & Tracking Engine ─────────────────────────────────────────
 const SESSION_STORAGE_KEY = 'portfolio_tracked_visit_timestamp';
 const SESSION_EXPIRY_MS = 20 * 60 * 1000; // 20 minutes session deduplication
+let trackingInFlight = false;
 
 export async function trackVisitor(currentPath: string = typeof window !== 'undefined' ? window.location.pathname : '/'): Promise<boolean> {
   if (typeof window === 'undefined') return false;
@@ -237,7 +238,11 @@ export async function trackVisitor(currentPath: string = typeof window !== 'unde
   if (lastTracked && now - Number(lastTracked) < SESSION_EXPIRY_MS) {
     return false; // Already tracked in this active session
   }
+  if (trackingInFlight) {
+    return false;
+  }
 
+  trackingInFlight = true;
   try {
     const ua = navigator.userAgent || '';
     const botInfo = detectBotDetails(ua);
@@ -290,6 +295,8 @@ export async function trackVisitor(currentPath: string = typeof window !== 'unde
   } catch (err) {
     console.warn('[VisitorTracker] Failed to record visit:', err);
     return false;
+  } finally {
+    trackingInFlight = false;
   }
 }
 
