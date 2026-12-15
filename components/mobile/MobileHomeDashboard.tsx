@@ -199,6 +199,10 @@ export default function MobileHomeDashboard() {
   const stage: HeroStage =
     stageOverride ?? (!hydrated ? "splash" : shouldStartOnLanding() ? "splash" : "menu");
   const inMenu = stage === "menu";
+  const inMenuRef = useRef(inMenu);
+  useEffect(() => {
+    inMenuRef.current = inMenu;
+  }, [inMenu]);
   const isLanding = stage === "landing";
   const isNative = hydrated && isCapacitorNative();
   const effectiveAssetPhase: LandingAssetPhase = !isNative
@@ -238,6 +242,14 @@ export default function MobileHomeDashboard() {
       setAssetPhase("ready");
       setAssetProgress(null);
       setAssetMissingCount(0);
+      return;
+    }
+
+    // Already inside main menu/Settings (e.g. just unlocked Pro): never yank back to landing!
+    if (inMenuRef.current) {
+      setAssetMissingCount(check.missingFiles);
+      setAssetPhase("ready");
+      setAssetProgress(null);
       return;
     }
 

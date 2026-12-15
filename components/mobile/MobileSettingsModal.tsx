@@ -229,7 +229,11 @@ export default function MobileSettingsModal({
         const lsKeys: string[] = [];
         for (let i = 0; i < window.localStorage.length; i++) {
           const k = window.localStorage.key(i);
-          if (k && (k.startsWith("bumantara") || k.startsWith("cakrapala"))) {
+          if (
+            k &&
+            k !== "bumantara_tester_pro_v1" &&
+            (k.startsWith("bumantara") || k.startsWith("cakrapala"))
+          ) {
             lsKeys.push(k);
           }
         }
@@ -958,20 +962,35 @@ export default function MobileSettingsModal({
                         <span>Tester Pro Redeem Mode</span>
                       </div>
                       {entitlementSource === "tester_redeem" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void triggerLightHaptic();
-                            deactivateTesterMode();
-                            setTesterFeedback({
-                              ok: false,
-                              text: "Tester Pro dinonaktifkan · kembali ke mode Gratis.",
-                            });
-                          }}
-                          className="cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 font-mono text-[9.5px] font-semibold text-rose-200 hover:bg-rose-500/25"
-                        >
-                          Kembali ke Mode Gratis
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {assetStatus && !assetStatus.isComplete && !isDownloadingAssets && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void triggerLightHaptic();
+                                setActiveTab("audio");
+                                void handleInlineDownload();
+                              }}
+                              className="cursor-pointer rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 font-mono text-[9.5px] font-semibold text-emerald-200 hover:bg-emerald-500/30"
+                            >
+                              Unduh HD Offline Pack
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void triggerLightHaptic();
+                              deactivateTesterMode();
+                              setTesterFeedback({
+                                ok: false,
+                                text: "Tester Pro dinonaktifkan · kembali ke mode Gratis.",
+                              });
+                            }}
+                            className="cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 font-mono text-[9.5px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                          >
+                            Kembali ke Mode Gratis
+                          </button>
+                        </div>
                       )}
                     </div>
 
