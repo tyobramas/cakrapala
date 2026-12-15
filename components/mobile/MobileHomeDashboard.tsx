@@ -878,33 +878,48 @@ export default function MobileHomeDashboard() {
           </span>
         </div>
 
-        {/* Real Functional Actions Only: Pro Badge + Location Picker + Settings */}
+        {/* Real Functional Actions Only: Tier Badge / Upgrade CTA + Location Picker + Settings */}
         <div
           style={{ transitionDelay: inMenu ? "160ms" : "0ms" }}
-          className={`flex shrink-0 items-center gap-2 transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          className={`flex shrink-0 items-center gap-1.5 sm:gap-2 transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             inMenu
               ? "translate-y-0 opacity-100"
               : "pointer-events-none -translate-y-2 opacity-0"
           }`}
         >
           {isEnforced && (
-            <button
-              type="button"
-              onClick={() => {
-                void triggerLightHaptic();
-                openPaywall();
-              }}
-              aria-label={isPro ? "Bumantara Pro Active" : "Upgrade to Bumantara Pro"}
-              title={isPro ? "Bumantara Pro Active" : "Upgrade to Bumantara Pro"}
-              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[9.5px] font-bold tracking-[0.12em] uppercase backdrop-blur-md transition-all duration-200 active:scale-95 sm:h-9 sm:px-3 ${
-                isPro
-                  ? "border-[#e8c682]/45 bg-[#e8c682]/14 text-[#f5dfb3]"
-                  : "border-[#e8c682]/70 bg-gradient-to-r from-[#d7b068]/90 to-[#f0d49b]/90 text-slate-950 shadow-[0_0_16px_rgba(232,198,130,0.35)]"
-              }`}
-            >
-              <Crown className="h-3.5 w-3.5" />
-              <span>{isPro ? "PRO AKTIF" : "PRO"}</span>
-            </button>
+            <>
+              {isPro ? (
+                <span
+                  aria-label="Bumantara Pro"
+                  title="Bumantara Pro"
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#e8c682]/45 bg-[#080d1c]/72 px-2.5 font-[family-name:var(--font-orbitron)] text-[9.5px] font-semibold tracking-[0.18em] text-[#f5dfb3] uppercase shadow-[inset_0_1px_0_rgba(232,198,130,0.28),0_4px_14px_rgba(0,0,0,0.45)] backdrop-blur-md sm:h-8 sm:px-3"
+                >
+                  <Crown className="h-3 w-3 text-[#e8c682]" />
+                  <span>PRO</span>
+                </span>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex h-7 items-center whitespace-nowrap rounded-full border border-white/[0.12] bg-[#030814]/58 px-2.5 text-[10px] font-medium tracking-[0.04em] text-slate-300/90 backdrop-blur-md sm:h-8 sm:px-3 sm:text-[10.5px]">
+                    Free Version
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void triggerLightHaptic();
+                      openPaywall();
+                    }}
+                    aria-label="Upgrade to Pro"
+                    title="Upgrade to Pro"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[#f2d89d]/65 bg-gradient-to-r from-[#d4ab61] via-[#ecd095] to-[#d4ab61] px-3 text-[10px] font-semibold tracking-[0.03em] text-[#0b0e17] shadow-[0_4px_16px_rgba(232,198,130,0.28),inset_0_1px_0_rgba(255,255,255,0.45)] transition-all duration-200 hover:brightness-105 active:scale-95 sm:h-8 sm:px-3.5 sm:text-[10.5px]"
+                  >
+                    <Crown className="h-3 w-3 shrink-0" />
+                    <span>Upgrade to Pro</span>
+                  </button>
+                </div>
+              )}
+              <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/15" />
+            </>
           )}
           <button
             type="button"

@@ -391,28 +391,32 @@ export default function MobileSettingsModal({
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-semibold text-white">
-                              Status Paket Bumantara
+                              Bumantara Plan
                             </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase ${
-                                isPro
-                                  ? "bg-emerald-400/20 text-emerald-300"
-                                  : "bg-sky-400/20 text-sky-200"
-                              }`}
-                            >
-                              {entitlementSource === "tester_redeem"
-                                ? "TESTER PRO AKTIF"
-                                : isPro
-                                  ? activePlan === "monthly"
-                                    ? "PRO · 1 BULAN"
-                                    : "PRO AKTIF"
-                                  : "GRATIS"}
-                            </span>
+                            {isPro ? (
+                              <>
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[#e8c682]/45 bg-[#e8c682]/18 px-2 py-0.5 font-[family-name:var(--font-orbitron)] text-[8.5px] font-semibold tracking-[0.14em] text-[#f5dfb3] uppercase">
+                                  <Crown className="h-2.5 w-2.5 text-[#e8c682]" />
+                                  <span>PRO</span>
+                                </span>
+                                <span className="font-mono text-[9.5px] text-slate-400">
+                                  {entitlementSource === "tester_redeem"
+                                    ? "Tester"
+                                    : activePlan === "monthly"
+                                      ? "Monthly"
+                                      : "3-Month"}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] font-medium text-slate-300">
+                                Free Version
+                              </span>
+                            )}
                           </div>
                           <span className="block font-mono text-[10px] text-slate-400">
                             {isPro
-                              ? "Time Machine, Global Teleport, 1.000+ Satelit, Night Red & FOV Reticle terbuka."
-                              : "Geser waktu ±4 jam, GPS lokal & 6 satelit utama aktif."}
+                              ? "Time Machine, Global Teleport, 1,000+ Satellites, Night Red & FOV Reticle unlocked."
+                              : "±4h time window, local GPS & 6 flagship satellites."}
                           </span>
                         </div>
                       </div>
@@ -425,10 +429,10 @@ export default function MobileSettingsModal({
                               onClose();
                               openPaywall();
                             }}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#f5dfb3]/70 bg-gradient-to-r from-[#d7b068] to-[#f0d49b] px-3 font-mono text-[10px] font-bold text-slate-950 uppercase active:scale-95"
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[#f2d89d]/65 bg-gradient-to-r from-[#d4ab61] via-[#ecd095] to-[#d4ab61] px-3.5 text-[10.5px] font-semibold tracking-[0.03em] text-[#0b0e17] shadow-[0_4px_14px_rgba(232,198,130,0.25)] transition-all hover:brightness-105 active:scale-95"
                           >
-                            <Crown className="h-3.5 w-3.5" />
-                            <span>Upgrade Pro</span>
+                            <Crown className="h-3 w-3" />
+                            <span>Upgrade to Pro</span>
                           </button>
                         )}
                         <button

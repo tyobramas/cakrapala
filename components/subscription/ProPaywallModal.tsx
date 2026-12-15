@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Check, Crown, Lock, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   PRO_FEATURE_META,
@@ -284,7 +285,7 @@ export default function ProPaywallModal() {
 
         {/* Footer CTA */}
         <div className="flex flex-col gap-2 border-t border-white/[0.08] bg-[#040712]/90 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
             <button
               type="button"
               disabled={busy}
@@ -294,8 +295,15 @@ export default function ProPaywallModal() {
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Restore Purchases</span>
             </button>
-            <span className="hidden font-mono text-[9.5px] text-slate-400 sm:inline">
-              Dikelola Google Play · Batal kapan saja
+            <span className="font-mono text-[9.5px] text-slate-400">
+              <span className="hidden sm:inline">Dikelola Google Play · </span>
+              <Link href="/privacy" onClick={closePaywall} className="underline hover:text-slate-200">
+                Privacy
+              </Link>{" "}
+              ·{" "}
+              <Link href="/terms" onClick={closePaywall} className="underline hover:text-slate-200">
+                Terms
+              </Link>
             </span>
           </div>
 

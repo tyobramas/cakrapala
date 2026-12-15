@@ -19,6 +19,7 @@ import {
   type ProFeatureKey,
   type ProPlanId,
 } from "@/lib/subscription/proEntitlement";
+import { getMobilePlatform, isCapacitorNative } from "@/lib/mobile/runtime";
 import ProPaywallModal from "./ProPaywallModal";
 
 export type EntitlementSource =
@@ -51,9 +52,11 @@ interface NativePurchasesCustomerInfo {
 }
 
 interface NativePurchasesPlugin {
+  isConfigured?: () => Promise<{ isConfigured: boolean }>;
+  configure?: (options: { apiKey: string }) => Promise<void>;
   getCustomerInfo?: () => Promise<{ customerInfo?: NativePurchasesCustomerInfo }>;
   getOfferings?: () => Promise<{
-    current?: NativePurchasesOffering;
+    current?: NativePurchasesOffering | null;
   }>;
   purchasePackage?: (options: {
     aPackage: NativePurchasesPackage;
@@ -105,7 +108,20 @@ const DEFAULT_CONTEXT: ProEntitlementContextValue = {
 const ProEntitlementContext =
   createContext<ProEntitlementContextValue>(DEFAULT_CONTEXT);
 
-function getNativePurchasesPlugin(): NativePurchasesPlugin | null {
+let rcConfigurePromise: Promise<void> | null = null;
+
+function getRevenueCatApiKey(): string | null {
+  const platform = getMobilePlatform();
+  if (platform === "ios") {
+    return process.env.NEXT_PUBLIC_REVENUECAT_IOS_KEY?.trim() || null;
+  }
+  if (platform === "android") {
+    return process.env.NEXT_PUBLIC_REVENUECAT_ANDROID_KEY?.trim() || null;
+  }
+  return null;
+}
+
+function getInjectedPurchasesPlugin(): NativePurchasesPlugin | null {
   if (typeof window === "undefined") return null;
   const win = window as unknown as {
     Purchases?: NativePurchasesPlugin;
@@ -116,6 +132,56 @@ function getNativePurchasesPlugin(): NativePurchasesPlugin | null {
     };
   };
   return win.Purchases ?? win.Capacitor?.Plugins?.Purchases ?? null;
+}
+
+async function loadNativePurchases(): Promise<{
+  plugin: NativePurchasesPlugin | null;
+  reason?: "not_native" | "missing_api_key" | "plugin_unavailable";
+}> {
+  if (typeof window === "undefined") {
+    return { plugin: null, reason: "not_native" };
+  }
+
+  let plugin = getInjectedPurchasesPlugin();
+  if (!plugin && isCapacitorNative()) {
+    try {
+      const mod = await import("@revenuecat/purchases-capacitor");
+      plugin = mod.Purchases as unknown as NativePurchasesPlugin;
+    } catch {
+      return { plugin: null, reason: "plugin_unavailable" };
+    }
+  }
+
+  if (!plugin) {
+    return { plugin: null, reason: "plugin_unavailable" };
+  }
+
+  const apiKey = getRevenueCatApiKey();
+  if (!apiKey) {
+    // Allow pre-injected test mocks (without configure/isConfigured) while preventing unconfigured native SDK crashes
+    if (!plugin.configure) {
+      return { plugin };
+    }
+    return { plugin: null, reason: "missing_api_key" };
+  }
+
+  if (plugin.configure) {
+    if (!rcConfigurePromise) {
+      rcConfigurePromise = (async () => {
+        if (plugin.isConfigured) {
+          const status = await plugin.isConfigured();
+          if (status?.isConfigured) return;
+        }
+        await plugin.configure!({ apiKey });
+      })().catch((err) => {
+        rcConfigurePromise = null;
+        throw err;
+      });
+    }
+    await rcConfigurePromise;
+  }
+
+  return { plugin };
 }
 
 function resolvePlanFromProductId(productId?: string): ProPlanId | null {
@@ -146,55 +212,60 @@ export function ProEntitlementProvider({ children }: { children: ReactNode }) {
 
       if (!enforced) return;
 
-      const plugin = getNativePurchasesPlugin();
-      if (!plugin) return;
+      void loadNativePurchases()
+        .then(({ plugin }) => {
+          if (!active || !plugin) return;
 
-      if (plugin.getCustomerInfo) {
-        void plugin
-          .getCustomerInfo()
-          .then((res) => {
-            if (!active) return;
-            const proEnt = res?.customerInfo?.entitlements?.active?.pro;
-            if (proEnt?.isActive) {
-              setStorePro(true);
-              setActiveStorePlan(
-                resolvePlanFromProductId(proEnt.productIdentifier),
-              );
-            }
-          })
-          .catch(() => {
-            // Keep offline local status safely
-          });
-      }
+          if (plugin.getCustomerInfo) {
+            void plugin
+              .getCustomerInfo()
+              .then((res) => {
+                if (!active) return;
+                const proEnt = res?.customerInfo?.entitlements?.active?.pro;
+                if (proEnt?.isActive) {
+                  setStorePro(true);
+                  setActiveStorePlan(
+                    resolvePlanFromProductId(proEnt.productIdentifier),
+                  );
+                }
+              })
+              .catch(() => {
+                // Keep offline local status safely
+              });
+          }
 
-      if (plugin.getOfferings) {
-        void plugin
-          .getOfferings()
-          .then((res) => {
-            if (!active) return;
-            const pkgs = res?.current?.availablePackages ?? [];
-            const nextPrices: StorePricesState = {};
-            for (const pkg of pkgs) {
-              const id = pkg.product?.identifier || "";
-              const price = pkg.product?.priceString;
-              if (!price) continue;
-              if (id.includes(PRO_PLANS.monthly.productId) || id.includes("monthly")) {
-                nextPrices.monthly = price;
-              } else if (
-                id.includes(PRO_PLANS.quarterly.productId) ||
-                id.includes("quarterly")
-              ) {
-                nextPrices.quarterly = price;
-              }
-            }
-            if (nextPrices.monthly || nextPrices.quarterly) {
-              setStorePrices(nextPrices);
-            }
-          })
-          .catch(() => {
-            // Fall back to region-aware pricing labels cleanly
-          });
-      }
+          if (plugin.getOfferings) {
+            void plugin
+              .getOfferings()
+              .then((res) => {
+                if (!active) return;
+                const pkgs = res?.current?.availablePackages ?? [];
+                const nextPrices: StorePricesState = {};
+                for (const pkg of pkgs) {
+                  const id = pkg.product?.identifier || "";
+                  const price = pkg.product?.priceString;
+                  if (!price) continue;
+                  if (id.includes(PRO_PLANS.monthly.productId) || id.includes("monthly")) {
+                    nextPrices.monthly = price;
+                  } else if (
+                    id.includes(PRO_PLANS.quarterly.productId) ||
+                    id.includes("quarterly")
+                  ) {
+                    nextPrices.quarterly = price;
+                  }
+                }
+                if (nextPrices.monthly || nextPrices.quarterly) {
+                  setStorePrices(nextPrices);
+                }
+              })
+              .catch(() => {
+                // Fall back to region-aware pricing labels cleanly
+              });
+          }
+        })
+        .catch(() => {
+          // Safe fallback when billing is not configured yet
+        });
     });
 
     return () => {
@@ -240,18 +311,24 @@ export function ProEntitlementProvider({ children }: { children: ReactNode }) {
 
   const purchasePlan = useCallback(
     async (plan: ProPlanId): Promise<{ ok: boolean; message: string }> => {
-      const plugin = getNativePurchasesPlugin();
-      if (!plugin?.getOfferings || !plugin?.purchasePackage) {
-        const testerHint = TESTER_REDEEM_ENABLED
-          ? " Untuk uji coba internal, buka Settings → About lalu tap Version 7× untuk memasukkan kode Tester Pro."
-          : "";
-        return {
-          ok: false,
-          message: `Google Play Billing aktif otomatis setelah build .aab dihubungkan ke Google Play Console (Internal Testing / Production) dan RevenueCat.${testerHint}`,
-        };
-      }
-
       try {
+        const { plugin, reason } = await loadNativePurchases();
+        if (!plugin?.getOfferings || !plugin?.purchasePackage) {
+          const testerHint = TESTER_REDEEM_ENABLED
+            ? " Untuk uji coba internal sekarang, buka Settings → About lalu tap Version 7× untuk memasukkan kode Tester Pro."
+            : "";
+          if (reason === "missing_api_key") {
+            return {
+              ok: false,
+              message: `SDK Google Play Billing sudah terpasang, tinggal mengisi NEXT_PUBLIC_REVENUECAT_ANDROID_KEY saat build .aab nanti.${testerHint}`,
+            };
+          }
+          return {
+            ok: false,
+            message: `Google Play Billing aktif otomatis setelah build .aab dihubungkan ke Google Play Console (Internal Testing / Production) dan RevenueCat.${testerHint}`,
+          };
+        }
+
         const offerings = await plugin.getOfferings();
         const pkgs = offerings?.current?.availablePackages ?? [];
         const targetId = PRO_PLANS[plan].productId;
@@ -305,16 +382,18 @@ export function ProEntitlementProvider({ children }: { children: ReactNode }) {
         message: "Akses Tester Pro sedang aktif di perangkat ini.",
       };
     }
-    const plugin = getNativePurchasesPlugin();
-    if (!plugin?.restorePurchases) {
-      return {
-        ok: false,
-        message:
-          "Tidak ditemukan langganan aktif Google Play di perangkat ini (pastikan terpasang dari Play Store Testing/Production).",
-      };
-    }
-
     try {
+      const { plugin, reason } = await loadNativePurchases();
+      if (!plugin?.restorePurchases) {
+        return {
+          ok: false,
+          message:
+            reason === "missing_api_key"
+              ? "RevenueCat API Key belum diisi pada build ini (tambahkan NEXT_PUBLIC_REVENUECAT_ANDROID_KEY saat build .aab Google Play)."
+              : "Tidak ditemukan langganan aktif Google Play di perangkat ini (pastikan terpasang dari Play Store Testing/Production).",
+        };
+      }
+
       const res = await plugin.restorePurchases();
       const proEnt = res?.customerInfo?.entitlements?.active?.pro;
       if (proEnt?.isActive) {

@@ -17,7 +17,12 @@ const config: CapacitorConfig = {
   },
   android: {
     // MainActivity owns the Android system splash and its WebView frame callback.
-    includePlugins: ["@capacitor/app", "@capacitor/geolocation", "@capacitor/haptics"],
+    includePlugins: [
+      "@capacitor/app",
+      "@capacitor/geolocation",
+      "@capacitor/haptics",
+      "@revenuecat/purchases-capacitor",
+    ],
     backgroundColor: "#000104",
     allowMixedContent: false,
     captureInput: true,
