@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   ShieldCheck,
 } from "lucide-react";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
 
 const Asteroid3DRadarScene = dynamic(() => import("./Asteroid3DRadarScene"), {
   ssr: false,
@@ -52,6 +53,7 @@ export default function AsteroidTrackerLayout() {
 }
 
 function TrackerShell() {
+  const { isMobileGated, requirePro } = useProEntitlement();
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     return new Date().toISOString().split("T")[0];
   });
@@ -161,6 +163,10 @@ function TrackerShell() {
         return;
       }
       if ((e.key === "i" || e.key === "I") && selectedAsteroid) {
+        if (!isInspectorOpen && isMobileGated) {
+          requirePro("asteroid_detail");
+          return;
+        }
         setIsInspectorOpen((v) => !v);
         return;
       }
@@ -182,12 +188,16 @@ function TrackerShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [asteroids, selectedAsteroid, isInspectorOpen]);
+  }, [asteroids, selectedAsteroid, isInspectorOpen, isMobileGated, requirePro]);
 
   const handleOpenInspector = useCallback((asteroid: AsteroidNeoObject) => {
     setSelectedAsteroid(asteroid);
+    if (isMobileGated) {
+      requirePro("asteroid_detail");
+      return;
+    }
     setIsInspectorOpen(true);
-  }, []);
+  }, [isMobileGated, requirePro]);
 
   const closestAsteroid = useMemo(() => {
     if (asteroids.length === 0) return null;
@@ -418,7 +428,9 @@ function TrackerShell() {
               selectedAsteroid={selectedAsteroid}
               selectedLandmark={selectedLandmark}
               onSelectLandmark={setSelectedLandmark}
-              onOpenInspector={selectedAsteroid ? () => setIsInspectorOpen(true) : undefined}
+              onOpenInspector={
+                selectedAsteroid ? () => handleOpenInspector(selectedAsteroid) : undefined
+              }
             />
           </div>
         </div>
@@ -429,7 +441,7 @@ function TrackerShell() {
         <div className="fixed bottom-0 left-0 z-30 px-safe pb-safe">
           <button
             type="button"
-            onClick={() => setIsInspectorOpen(true)}
+            onClick={() => handleOpenInspector(selectedAsteroid)}
             className="flex h-9 cursor-pointer items-center gap-2.5 rounded-full border border-white/[0.12] bg-[#030714]/78 px-3.5 font-mono text-[11px] text-slate-100 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.55)] transition-all hover:border-sky-400/45 hover:bg-[#061026]/90"
           >
             <span

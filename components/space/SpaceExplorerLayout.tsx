@@ -53,6 +53,7 @@ import { CometOrbitIcon } from "@/components/sky/SkyPremiumIcons";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 import { isCapacitorNative } from "@/lib/mobile/runtime";
 import { triggerLightHaptic } from "@/lib/mobile/nativeBridge";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
 
 const IS_MOBILE_BUILD = process.env.NEXT_PUBLIC_BUILD_TARGET === "mobile";
 
@@ -77,6 +78,7 @@ function formatSimDate(d: Date): string {
 
 export default function SpaceExplorerLayout() {
   const isMobileHud = IS_MOBILE_BUILD || isCapacitorNative();
+  const { isMobileGated, requirePro } = useProEntitlement();
 
   const [simDate, setSimDate] = useState<Date>(() => new Date());
   const [simDateStr, setSimDateStr] = useState<string>("");
@@ -190,9 +192,15 @@ export default function SpaceExplorerLayout() {
     [syncCometsForDate],
   );
 
+  const effectiveShowComets = isMobileGated ? false : showComets;
+
   const handleToggleComets = useCallback(() => {
+    if (isMobileGated) {
+      requirePro("comets_fireballs");
+      return;
+    }
     setShowComets((prev) => !prev);
-  }, []);
+  }, [isMobileGated, requirePro]);
 
   const handleToggleOrbits = useCallback(() => {
     setShowOrbits((prev) => !prev);
@@ -211,6 +219,10 @@ export default function SpaceExplorerLayout() {
   }, []);
 
   const handleCometSelected = useCallback((cometId: string | null) => {
+    if (cometId && isMobileGated) {
+      requirePro("comets_fireballs");
+      return;
+    }
     setMobilePopover(null);
     setSelectedPlanetId(null);
     setSelectedMoonId(null);
@@ -221,9 +233,13 @@ export default function SpaceExplorerLayout() {
     } else {
       sceneRef.current?.deselectPlanet();
     }
-  }, []);
+  }, [isMobileGated, requirePro]);
 
   const handleMoonSelected = useCallback((moonId: string | null) => {
+    if (moonId && moonId !== "moon" && isMobileGated) {
+      requirePro("planetary_moons");
+      return;
+    }
     setMobilePopover(null);
     setSelectedCometId(null);
     setSelectedPlanetId(null);
@@ -237,7 +253,7 @@ export default function SpaceExplorerLayout() {
     } else {
       sceneRef.current?.deselectPlanet();
     }
-  }, []);
+  }, [isMobileGated, requirePro]);
 
   const handlePlanetSelected = useCallback((planetId: PlanetId | null) => {
     setMobilePopover(null);
@@ -648,8 +664,8 @@ export default function SpaceExplorerLayout() {
           daysPerSecond={activePreset.daysPerSec}
           showOrbits={showOrbits}
           showLabels={showLabels}
-          showComets={showComets}
-          comets={visibleComets}
+          showComets={effectiveShowComets}
+          comets={isMobileGated ? [] : visibleComets}
           selectedCometId={selectedCometId}
           selectedPlanetId={selectedPlanetId}
           selectedMoonId={selectedMoonId}
@@ -1318,8 +1334,8 @@ export default function SpaceExplorerLayout() {
                       icon: <SkyRasterIcon name="names" />,
                     },
                     {
-                      label: `Comets${visibleComets.length > 0 ? ` (${visibleComets.length})` : ""}`,
-                      active: showComets,
+                      label: `Comets${!isMobileGated && visibleComets.length > 0 ? ` (${visibleComets.length})` : ""}`,
+                      active: effectiveShowComets,
                       toggle: handleToggleComets,
                       icon: <SkyRasterIcon name="comet" />,
                     },
@@ -1786,7 +1802,7 @@ export default function SpaceExplorerLayout() {
               timePresetId={timePresetId}
               showOrbits={showOrbits}
               showLabels={showLabels}
-              showComets={showComets}
+              showComets={effectiveShowComets}
               compact={false}
               onTogglePause={handleTogglePause}
               onTimePresetChange={handleTimePresetChange}

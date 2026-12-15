@@ -49,6 +49,13 @@ import {
   getCurrentPositionCrossPlatform,
   triggerLightHaptic,
 } from "@/lib/mobile/nativeBridge";
+import { Star } from "lucide-react";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import {
+  isFavoriteLocation,
+  readFavoriteLocations,
+  toggleFavoriteLocation,
+} from "@/lib/subscription/proEntitlement";
 
 interface GeoSearchResult {
   id: number;
@@ -144,6 +151,12 @@ export default function SkyLocationModal({
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GeoSearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const { isMobileGated, requirePro } = useProEntitlement();
+  const [favoriteLocations, setFavoriteLocations] = useState<ObserverLocation[]>(() =>
+    readFavoriteLocations(),
+  );
+  const [gpsFallbackAllowed, setGpsFallbackAllowed] = useState(false);
+
   const [isLocating, setIsLocating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [isMapLoaded, setIsMapLoaded] = useState(false);
@@ -524,8 +537,11 @@ export default function SkyLocationModal({
       );
     } catch (err) {
       setIsLocating(false);
+      setGpsFallbackAllowed(true);
       setStatusMsg(
-        err instanceof Error ? err.message : "Unable to access GPS location.",
+        err instanceof Error
+          ? `${err.message} · Fallback kota di kanan diizinkan.`
+          : "GPS unavailable · Fallback city unlocked.",
       );
     }
   }, [resolveAndApplyCoords]);
@@ -648,8 +664,24 @@ export default function SkyLocationModal({
 
   const handleConfirmCrosshairPin = () => {
     void triggerLightHaptic();
+    if (isMobileGated && !gpsFallbackAllowed) {
+      requirePro("global_teleport");
+      return;
+    }
     void resolveAndApplyCoords(mapCenter.lat, mapCenter.lon);
   };
+
+  const handleToggleFavorite = (loc: ObserverLocation) => {
+    void triggerLightHaptic();
+    if (isMobileGated) {
+      requirePro("global_teleport");
+      return;
+    }
+    setFavoriteLocations(toggleFavoriteLocation(loc));
+  };
+
+  const teleportGated = isMobileGated && !gpsFallbackAllowed;
+  const activeIsFavorite = isFavoriteLocation(location);
 
   if (!isOpen) return null;
 
@@ -694,6 +726,24 @@ export default function SkyLocationModal({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
+                  onClick={() => handleToggleFavorite(location)}
+                  title={activeIsFavorite ? "Remove from Favorites" : "Save Location to Favorites (Pro)"}
+                  aria-label="Toggle favorite location"
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1 border px-2 font-mono text-[9.5px] font-semibold uppercase transition-all active:scale-95 ${
+                    activeIsFavorite
+                      ? "border-[#e8c682]/60 bg-[#e8c682]/18 text-[#f7e3b7]"
+                      : "border-white/15 bg-white/[0.04] text-slate-300 hover:border-[#e8c682]/45 hover:text-[#f7e3b7]"
+                  }`}
+                >
+                  <Star
+                    className={`h-3.5 w-3.5 ${activeIsFavorite ? "fill-[#e8c682] text-[#e8c682]" : ""}`}
+                  />
+                  <span className="hidden sm:inline">
+                    {activeIsFavorite ? "Saved" : "Fav"}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleUseMyLocation}
                   disabled={isLocating}
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 border border-sky-300/40 bg-sky-400/16 px-2.5 font-mono text-[9.5px] font-semibold tracking-[0.12em] text-sky-100 uppercase transition-all hover:bg-sky-400/26 active:scale-95 disabled:opacity-60"
@@ -703,7 +753,7 @@ export default function SkyLocationModal({
                   ) : (
                     <LocateFixed className="h-3.5 w-3.5" />
                   )}
-                  <span>GPS</span>
+                  <span>GPS (Gratis)</span>
                 </button>
                 <button
                   type="button"
@@ -847,7 +897,13 @@ export default function SkyLocationModal({
                       ) : (
                         <Check className="h-3 w-3" />
                       )}
-                      <span>{isCrosshairMoved ? "Lock Pin Here" : "Pin Locked"}</span>
+                      <span>
+                        {teleportGated
+                          ? "Lock Pin · PRO"
+                          : isCrosshairMoved
+                            ? "Lock Pin Here"
+                            : "Pin Locked"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -950,14 +1006,71 @@ export default function SkyLocationModal({
                   </div>
 
                   {/* Section Caption */}
-                  <span className="shrink-0 font-mono text-[8.5px] font-semibold tracking-[0.2em] text-slate-400 uppercase">
-                    {isShowingSearch
-                      ? `Global Search (${searchResults.length})`
-                      : "Quick Stations & Observatories"}
-                  </span>
+                  <div className="flex shrink-0 items-center justify-between gap-2">
+                    <span className="font-mono text-[8.5px] font-semibold tracking-[0.2em] text-slate-400 uppercase">
+                      {isShowingSearch
+                        ? `Global Search (${searchResults.length})`
+                        : "Quick Stations & Observatories"}
+                    </span>
+                    {teleportGated && (
+                      <button
+                        type="button"
+                        onClick={() => requirePro("global_teleport")}
+                        className="shrink-0 cursor-pointer rounded border border-[#e8c682]/45 bg-[#e8c682]/14 px-1.5 py-0.5 font-mono text-[8px] font-bold text-[#f6e4bc] uppercase"
+                      >
+                        PRO · Global Teleport
+                      </button>
+                    )}
+                  </div>
 
                   {/* Scrollable Station / Search Result List */}
                   <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+                    {!isShowingSearch && favoriteLocations.length > 0 && (
+                      <div className="mb-2 space-y-1 border-b border-white/[0.08] pb-2">
+                        <span className="block font-mono text-[8px] font-semibold tracking-[0.18em] text-[#e8c682] uppercase">
+                          Saved Favorites ({favoriteLocations.length})
+                        </span>
+                        {favoriteLocations.map((fav) => (
+                          <div
+                            key={`fav_${fav.name}_${fav.latitude}_${fav.longitude}`}
+                            className="flex items-center gap-1"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void triggerLightHaptic();
+                                if (teleportGated) {
+                                  requirePro("global_teleport");
+                                  return;
+                                }
+                                setMapCenter({ lat: fav.latitude, lon: fav.longitude });
+                                setMapZoom((z) => Math.max(z, 3.2));
+                                onSelectLocation(fav);
+                                setStatusMsg(`Locked: ${fav.name}`);
+                              }}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 border border-[#e8c682]/25 bg-[#e8c682]/[0.06] px-2.5 py-1.5 text-left transition-colors hover:border-[#e8c682]/50 hover:bg-[#e8c682]/12"
+                            >
+                              <div className="min-w-0">
+                                <span className="block truncate text-[11px] font-medium text-white">
+                                  {fav.name}
+                                </span>
+                                <span className="block truncate text-[9px] text-slate-400">
+                                  {fav.country}
+                                </span>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFavorite(fav)}
+                              aria-label={`Remove ${fav.name} from favorites`}
+                              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-white/10 bg-white/[0.03] text-[#e8c682] hover:bg-white/10"
+                            >
+                              <Star className="h-3.5 w-3.5 fill-[#e8c682]" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {isShowingSearch ? (
                       searchResults.length > 0 ? (
                         searchResults.map((item) => {
@@ -970,6 +1083,10 @@ export default function SkyLocationModal({
                               type="button"
                               onClick={() => {
                                 void triggerLightHaptic();
+                                if (teleportGated) {
+                                  requirePro("global_teleport");
+                                  return;
+                                }
                                 const lat = Number(item.latitude.toFixed(4));
                                 const lon = Number(item.longitude.toFixed(4));
                                 setMapCenter({ lat, lon });
@@ -1028,6 +1145,10 @@ export default function SkyLocationModal({
                             type="button"
                             onClick={() => {
                               void triggerLightHaptic();
+                              if (teleportGated) {
+                                requirePro("global_teleport");
+                                return;
+                              }
                               setMapCenter({ lat: city.latitude, lon: city.longitude });
                               setMapZoom((z) => Math.max(z, 3.2));
                               onSelectLocation(city);

@@ -30,6 +30,8 @@ import type { ComputedEclipseEvent } from "@/lib/astronomy/skyEvents";
 import type { AstronomicalSkyEvent } from "@/lib/astronomy/upcomingEvents";
 import { SkyTimeUpcomingEventsPane } from "./SkyTimeUpcomingEventsPane";
 import { triggerLightHaptic } from "@/lib/mobile/nativeBridge";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import { isDateWithinFreeWindow } from "@/lib/subscription/proEntitlement";
 
 interface Props {
   isOpen: boolean;
@@ -292,6 +294,7 @@ export default function SkyTimeModal({
   onJumpToEclipse,
   onJumpToEvent,
 }: Props) {
+  const { isMobileGated, requirePro } = useProEntitlement();
   const committedClock = useMemo(
     () => formatObserverClock(observationDate, location, true),
     [observationDate, location],
@@ -389,6 +392,10 @@ export default function SkyTimeModal({
   const handleApply = async () => {
     const parsed = parseObserverLocalInput(draftIsoLocal, location);
     if (!parsed || isApplying) return;
+    if (isMobileGated && !isDateWithinFreeWindow(parsed)) {
+      requirePro("time_machine");
+      return;
+    }
     void triggerLightHaptic();
     setIsApplying(true);
     try {
@@ -569,13 +576,31 @@ export default function SkyTimeModal({
                       key={step.label}
                       type="button"
                       disabled={isApplying}
-                      onClick={() => nudgeDraft(step.unit, step.delta)}
+                      onClick={() => {
+                        if (isMobileGated) {
+                          void triggerLightHaptic();
+                          requirePro("time_machine");
+                          return;
+                        }
+                        nudgeDraft(step.unit, step.delta);
+                      }}
                       className="cursor-pointer border border-white/[0.08] bg-white/[0.03] py-1.5 text-slate-200 transition-colors hover:border-sky-300/45 hover:bg-sky-400/14 hover:text-white active:scale-95 disabled:opacity-45"
                     >
                       {step.label}
                     </button>
                   ))}
                 </div>
+
+                {isMobileGated && (
+                  <button
+                    type="button"
+                    onClick={() => requirePro("time_machine")}
+                    className="flex w-full cursor-pointer items-center justify-between border border-[#e8c682]/35 bg-[#e8c682]/10 px-2.5 py-1.5 text-left font-mono text-[9.5px] text-[#f5dfb3] transition-colors hover:bg-[#e8c682]/18"
+                  >
+                    <span>GRATIS: ±4 JAM · PRO: TIME MACHINE (1900–2150)</span>
+                    <span className="shrink-0 font-bold uppercase">PRO</span>
+                  </button>
+                )}
 
                 {/* Selected Draft Preview + Explicit Apply Button (With Sync Loading State) */}
                 <div className="flex items-center justify-between gap-2 border border-sky-300/25 bg-sky-400/[0.07] px-3 py-2">

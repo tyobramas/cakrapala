@@ -22,6 +22,8 @@ import {
   SolarCoronaIcon,
 } from "@/components/mobile/BumantaraSpaceIcons";
 import { LiveMoonPhaseIcon, MeteorShowerIcon } from "./SkyPremiumIcons";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import { isDateWithinFreeWindow } from "@/lib/subscription/proEntitlement";
 
 type FilterTab = "all" | "eclipse" | "meteor" | "planets" | "lunar";
 
@@ -138,6 +140,7 @@ export function SkyTimeUpcomingEventsPane({
   onJumpToEclipse,
   onJumpToEvent,
 }: Props) {
+  const { isMobileGated, requirePro } = useProEntitlement();
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
 
   const draftDayLocKey = `${draftDayKey}_${location.latitude.toFixed(2)}_${location.longitude.toFixed(2)}`;
@@ -274,6 +277,7 @@ export function SkyTimeUpcomingEventsPane({
             const tones = categoryToneClasses(ev.category, ev.title);
             const clock = formatObserverClock(ev.peakDate, location);
             const deltaLabel = formatDeltaFromDraft(ev.peakDate, draftDate);
+            const eventLocked = !isDateWithinFreeWindow(ev.peakDate);
 
             return (
               <div
@@ -283,7 +287,13 @@ export function SkyTimeUpcomingEventsPane({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => onLoadDraftDate(ev.peakDate)}
+                  onClick={() => {
+                    if (isMobileGated && eventLocked) {
+                      requirePro("upcoming_events");
+                      return;
+                    }
+                    onLoadDraftDate(ev.peakDate);
+                  }}
                   title="Preview event date in scroll wheels (Sky Map waits for Apply)"
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                 >
@@ -302,6 +312,11 @@ export function SkyTimeUpcomingEventsPane({
                       >
                         {deltaLabel}
                       </span>
+                      {isMobileGated && eventLocked && (
+                        <span className="shrink-0 rounded border border-[#e8c682]/45 bg-[#e8c682]/15 px-1 py-px font-mono text-[7.5px] font-bold text-[#f5dfb3] uppercase">
+                          PRO
+                        </span>
+                      )}
                     </div>
                     <div className="truncate font-mono text-[9.5px] text-slate-300 tabular-nums">
                       {clock.dateStr} · {clock.time} {clock.tzLabel}
@@ -315,7 +330,13 @@ export function SkyTimeUpcomingEventsPane({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleJump(ev)}
+                  onClick={() => {
+                    if (isMobileGated && eventLocked) {
+                      requirePro("upcoming_events");
+                      return;
+                    }
+                    void handleJump(ev);
+                  }}
                   title="Apply event time and center Sky Map directly"
                   className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 border border-white/15 bg-white/[0.06] px-2 py-1 font-mono text-[9px] font-semibold text-sky-200 uppercase transition hover:border-sky-300/45 hover:bg-sky-500/20 hover:text-white active:scale-95 disabled:opacity-50"
                 >

@@ -45,6 +45,7 @@ import type { OrbitalRegimeFilter } from "./OrbitalCatalogGlobe";
 import { getSatelliteRegime } from "./OrbitalCatalogGlobe";
 import SatelliteDetailPanel from "./SatelliteDetailPanel";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
 
 const PROPAGATION_INTERVAL_MS = 5_000;
 const MOBILE_PROPAGATION_INTERVAL_MS = 8_000;
@@ -171,6 +172,7 @@ const FOCUS_FLAGSHIP_NORAD_MAP: Record<number, string> = {
 type DataOrigin = "none" | "cache" | "snapshot" | "live";
 
 export default function OrbitalCatalogClient() {
+    const { isMobileGated, openPaywall } = useProEntitlement();
     const workerRef = useRef<Worker | null>(null);
     const fallbackPreparedRef = useRef<PreparedSatellite[] | null>(null);
     const propagationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -713,6 +715,39 @@ export default function OrbitalCatalogClient() {
     }
 
     const displayedFleet = filteredSatellites.slice(0, 220);
+
+    if (isMobileGated) {
+        return (
+            <section className="flex h-[100dvh] w-screen items-center justify-center bg-[#02040a] px-6 text-slate-100">
+                <div className="max-w-md space-y-4 rounded-3xl border border-[#e8c682]/35 bg-[#050b18]/90 p-6 text-center shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl">
+                    <p className="font-mono text-[10px] font-semibold tracking-[0.22em] text-[#e8c682] uppercase">
+                        Bumantara Pro · SGP4 Full Fleet
+                    </p>
+                    <h2 className="font-[family-name:var(--font-orbitron)] text-lg font-semibold text-white">
+                        Katalog 1.000+ Satelit Aktif
+                    </h2>
+                    <p className="text-xs leading-relaxed text-slate-300">
+                        Versi Gratis menyediakan 6 satelit utama (ISS, Hubble, Tiangong, NOAA-20, Terra, dan Starlink). Upgrade ke Bumantara Pro untuk mengakses seluruh 1.000+ satelit aktif SGP4 secara real-time.
+                    </p>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                        <button
+                            type="button"
+                            onClick={() => openPaywall("satellites_1000")}
+                            className="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-[#f5dfb3]/70 bg-gradient-to-r from-[#d7b068] via-[#f0d49b] to-[#d7b068] px-5 font-mono text-[11px] font-bold tracking-wider text-slate-950 uppercase"
+                        >
+                            Upgrade ke Pro
+                        </button>
+                        <Link
+                            href="/satellites"
+                            className="inline-flex h-10 items-center justify-center rounded-xl border border-white/15 bg-white/[0.06] px-4 font-mono text-[10.5px] font-medium text-slate-200 hover:bg-white/12"
+                        >
+                            Kembali ke 6 Satelit Utama
+                        </Link>
+                    </div>
+                </div>
+            </section>
+        );
+    }
 
     return (
         <section className="relative h-[100dvh] w-screen overflow-hidden bg-[#02040a] font-sans text-slate-100 select-none">

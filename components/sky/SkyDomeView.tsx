@@ -139,6 +139,11 @@ import {
   type UnitQuaternion,
 } from "@/lib/astronomy/deviceOrientation";
 import { computeGyroTargetGuide } from "@/lib/astronomy/gyroTargetGuide";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import {
+  FREE_TIME_WINDOW_MINUTES,
+  isDateWithinFreeWindow,
+} from "@/lib/subscription/proEntitlement";
 import SkyLocationModal from "./SkyLocationModal";
 import SkySearchModal, {
   type SkySearchFilter,
@@ -513,6 +518,13 @@ function getIsCompactMobileDeck(): boolean {
 export default function ThreeGroundSkyView({ location, onSelectLocation, enableGyro }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const { isMobileGated, requirePro } = useProEntitlement();
+  const isMobileGatedRef = useRef(isMobileGated);
+  const requireProRef = useRef(requirePro);
+  useEffect(() => {
+    isMobileGatedRef.current = isMobileGated;
+    requireProRef.current = requirePro;
+  }, [isMobileGated, requirePro]);
 
   // Compact mobile wrapped dock (active on Capacitor APK/iOS & compact mobile viewports; desktop web untouched)
   const isCompactMobileDeck = useSyncExternalStore(
@@ -774,6 +786,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     eyepieceId: "none",
   });
 
+  const effectiveShowComets = isMobileGated ? false : showComets;
+  const effectiveShowMeteors = isMobileGated ? false : showMeteors;
+  const effectiveNightVision = isMobileGated ? false : nightVision;
+  const effectiveEyepieceId = isMobileGated ? "none" : eyepieceId;
+
   useEffect(() => {
     togglesRef.current = {
       showConstellations,
@@ -787,10 +804,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       showNebulae,
       showBodies,
       showSatellites,
-      showComets,
-      showMeteors,
-      nightVision,
-      eyepieceId,
+      showComets: effectiveShowComets,
+      showMeteors: effectiveShowMeteors,
+      nightVision: effectiveNightVision,
+      eyepieceId: effectiveEyepieceId,
     };
   }, [
     showConstellations,
@@ -804,10 +821,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     showNebulae,
     showBodies,
     showSatellites,
-    showComets,
-    showMeteors,
-    nightVision,
-    eyepieceId,
+    effectiveShowComets,
+    effectiveShowMeteors,
+    effectiveNightVision,
+    effectiveEyepieceId,
   ]);
 
   // Preload glowing white PNG sprites (comets & 3-streak meteor showers) once for crisp 60fps overlay
@@ -882,6 +899,19 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   const [warpSpeed, setWarpSpeed] = useState<number>(0); // 0, 1 (10m/s), 6 (1h/s), 36 (6h/s)
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const stepOffsetMinutes = useCallback(
+    (deltaMinutes: number) => {
+      const next = timeOffsetMinutes + deltaMinutes;
+      if (isMobileGated && Math.abs(next) > FREE_TIME_WINDOW_MINUTES) {
+        setWarpSpeed(0);
+        requirePro("time_machine");
+        return;
+      }
+      setTimeOffsetMinutes(next);
+    },
+    [timeOffsetMinutes, isMobileGated, requirePro],
+  );
+
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
@@ -890,10 +920,26 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   useEffect(() => {
     if (warpSpeed === 0) return;
     const id = setInterval(() => {
-      setTimeOffsetMinutes((prev) => prev + warpSpeed);
+      setTimeOffsetMinutes((prev) => {
+        const next = prev + warpSpeed;
+        if (isMobileGatedRef.current && Math.abs(next) > FREE_TIME_WINDOW_MINUTES) {
+          return Math.sign(next) * FREE_TIME_WINDOW_MINUTES;
+        }
+        return next;
+      });
     }, 100);
     return () => clearInterval(id);
   }, [warpSpeed]);
+
+  useEffect(() => {
+    if (!isMobileGated || warpSpeed === 0) return;
+    if (Math.abs(timeOffsetMinutes) >= FREE_TIME_WINDOW_MINUTES) {
+      queueMicrotask(() => {
+        setWarpSpeed(0);
+        requirePro("time_machine");
+      });
+    }
+  }, [isMobileGated, warpSpeed, timeOffsetMinutes, requirePro]);
 
   const observationDate = useMemo(
     () => new Date(nowMs + timeOffsetMinutes * 60000),
@@ -957,9 +1003,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           maxAboveHorizon: isCompactMobileDeck ? 65 : 130,
           maxTrails: isCompactMobileDeck ? 3 : 6,
           includeFlagshipsBelowHorizon: true,
+          flagshipsOnly: isMobileGated,
         },
       ),
-    [satEpochMs, location.latitude, location.longitude, elev, selectedTarget?.id, isCompactMobileDeck],
+    [satEpochMs, location.latitude, location.longitude, elev, selectedTarget?.id, isCompactMobileDeck, isMobileGated],
   );
 
   // Comets move slowly across the sky; recompute every 30s in real-time or immediately during time-warp
@@ -1175,6 +1222,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   }, [liveSelectedTarget, planetMoonsDate]);
 
   useEffect(() => {
+    if (isMobileGated) return;
     const pid =
       liveSelectedTarget?.type === "planet"
         ? liveSelectedTarget.id
@@ -1208,9 +1256,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     return () => {
       active = false;
     };
-  }, [liveSelectedTarget, planetMoonsDate, horizonsMoonsByKey]);
+  }, [isMobileGated, liveSelectedTarget, planetMoonsDate, horizonsMoonsByKey]);
 
   const visiblePlanetMoons = useMemo<PlanetaryMoonTelemetry[]>(() => {
+    if (isMobileGated) return [];
     // Hybrid Moon Ephemeris:
     //   - Jupiter Galilean moons: exact offline `Astronomy.JupiterMoons`
     //   - Mars / Saturn / Uranus / Neptune: instant offline IAU/JPL J2000 analytical positions,
@@ -1272,7 +1321,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       }
     }
     return moons;
-  }, [liveSelectedTarget, hudTelemetry.fov, planetMoonsDate, location, topoPlanets, horizonsMoonsByKey]);
+  }, [isMobileGated, liveSelectedTarget, hudTelemetry.fov, planetMoonsDate, location, topoPlanets, horizonsMoonsByKey]);
 
   const syncedSelectedTarget = useMemo<SelectedSkyTarget | null>(() => {
     if (!liveSelectedTarget) return null;
@@ -1380,9 +1429,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     showNebulae,
     showBodies,
     showSatellites,
-    showComets,
-    showMeteors,
-    eyepieceId,
+    effectiveShowComets,
+    effectiveShowMeteors,
+    effectiveEyepieceId,
     selectedTarget,
   ]);
 
@@ -1837,61 +1886,63 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
       });
     }
 
-    for (const comet of topoComets) {
-      items.push({
-        id: comet.id,
-        name: comet.name,
-        category: "comet",
-        categoryLabel: `Comet (${comet.orbitClass})`,
-        subtitle: `Mag ${comet.mag.toFixed(1)} · ${comet.geocentricAu.toFixed(2)} AU · Perihelion ${comet.perihelionDateIso}`,
-        azimuthDeg: comet.azimuthDeg,
-        altitudeDeg: comet.altitudeDeg,
-        raDeg: comet.raHours * 15,
-        decDeg: comet.decDeg,
-        mag: comet.mag,
-        colorHex: "#ffffff",
-        isAboveHorizon: comet.altitudeDeg >= 0,
-      });
-    }
-
-    // Meteor showers (IAU MDC & IMO Working List): include all 37 when searching/filtering Meteors,
-    // or active showers in the "All" browse view so users can always locate any annual peak!
-    const includeInactiveMeteors = searchCategory === "meteor" || searchQuery.trim().length > 0;
-    const meteorsToList = includeInactiveMeteors ? allTopoMeteors : topoMeteors;
-    for (const m of meteorsToList) {
-      const rateStr =
-        m.status === "inactive"
-          ? `Peak ${m.peakDateIso.slice(0, 10)} · ZHR ${m.isVariable ? `${m.zhrMax}*` : m.zhrMax}`
-          : `${m.visibilityLabel} · ${m.predictedHourlyRate >= 1 ? `~${Math.round(m.predictedHourlyRate)}/hr` : m.predictedHourlyRate > 0 ? "<1/hr" : "0/hr"} · ZHR ${Math.round(m.predictedZhrNow)}`;
-      items.push({
-        id: m.id,
-        name: `${m.name} (${m.code})`,
-        category: "meteor",
-        categoryLabel: `Meteor Shower (IAU #${String(m.iauNumber).padStart(3, "0")})`,
-        subtitle: `${rateStr} · ${m.velocityKmS} km/s`,
-        azimuthDeg: m.azDeg,
-        altitudeDeg: m.altDeg,
-        raDeg: m.raDeg,
-        decDeg: m.decDeg,
-        colorHex: "#ffffff",
-        isAboveHorizon: m.status !== "inactive" && m.altDeg >= 0,
-      });
-    }
-
-    // Observed NASA JPL CNEOS Fireballs (shown under Meteors tab or explicit search)
-    if (searchCategory === "meteor" || searchQuery.trim().length > 0) {
-      for (const fb of topoFireballs.slice(0, 20)) {
+    if (!isMobileGated) {
+      for (const comet of topoComets) {
         items.push({
-          id: fb.id,
-          name: `CNEOS Fireball · ${fb.dateLabel.slice(0, 10)}`,
-          category: "fireball",
-          categoryLabel: "NASA CNEOS Observed Bolide",
-          subtitle: `${fb.impactEnergyKt.toFixed(2)} kt TNT · ${Math.abs(fb.latitude).toFixed(1)}°${fb.latitude >= 0 ? "N" : "S"}, ${Math.abs(fb.longitude).toFixed(1)}°${fb.longitude >= 0 ? "E" : "W"}${fb.altitudeKm !== null ? ` · ${fb.altitudeKm.toFixed(0)}km` : ""}`,
-          azimuthDeg: fb.azDeg,
-          altitudeDeg: fb.altDeg,
-          colorHex: "#fcd34d",
-          isAboveHorizon: fb.isLineOfSight,
+          id: comet.id,
+          name: comet.name,
+          category: "comet",
+          categoryLabel: `Comet (${comet.orbitClass})`,
+          subtitle: `Mag ${comet.mag.toFixed(1)} · ${comet.geocentricAu.toFixed(2)} AU · Perihelion ${comet.perihelionDateIso}`,
+          azimuthDeg: comet.azimuthDeg,
+          altitudeDeg: comet.altitudeDeg,
+          raDeg: comet.raHours * 15,
+          decDeg: comet.decDeg,
+          mag: comet.mag,
+          colorHex: "#ffffff",
+          isAboveHorizon: comet.altitudeDeg >= 0,
         });
+      }
+
+      // Meteor showers (IAU MDC & IMO Working List): include all 37 when searching/filtering Meteors,
+      // or active showers in the "All" browse view so users can always locate any annual peak!
+      const includeInactiveMeteors = searchCategory === "meteor" || searchQuery.trim().length > 0;
+      const meteorsToList = includeInactiveMeteors ? allTopoMeteors : topoMeteors;
+      for (const m of meteorsToList) {
+        const rateStr =
+          m.status === "inactive"
+            ? `Peak ${m.peakDateIso.slice(0, 10)} · ZHR ${m.isVariable ? `${m.zhrMax}*` : m.zhrMax}`
+            : `${m.visibilityLabel} · ${m.predictedHourlyRate >= 1 ? `~${Math.round(m.predictedHourlyRate)}/hr` : m.predictedHourlyRate > 0 ? "<1/hr" : "0/hr"} · ZHR ${Math.round(m.predictedZhrNow)}`;
+        items.push({
+          id: m.id,
+          name: `${m.name} (${m.code})`,
+          category: "meteor",
+          categoryLabel: `Meteor Shower (IAU #${String(m.iauNumber).padStart(3, "0")})`,
+          subtitle: `${rateStr} · ${m.velocityKmS} km/s`,
+          azimuthDeg: m.azDeg,
+          altitudeDeg: m.altDeg,
+          raDeg: m.raDeg,
+          decDeg: m.decDeg,
+          colorHex: "#ffffff",
+          isAboveHorizon: m.status !== "inactive" && m.altDeg >= 0,
+        });
+      }
+
+      // Observed NASA JPL CNEOS Fireballs (shown under Meteors tab or explicit search)
+      if (searchCategory === "meteor" || searchQuery.trim().length > 0) {
+        for (const fb of topoFireballs.slice(0, 20)) {
+          items.push({
+            id: fb.id,
+            name: `CNEOS Fireball · ${fb.dateLabel.slice(0, 10)}`,
+            category: "fireball",
+            categoryLabel: "NASA CNEOS Observed Bolide",
+            subtitle: `${fb.impactEnergyKt.toFixed(2)} kt TNT · ${Math.abs(fb.latitude).toFixed(1)}°${fb.latitude >= 0 ? "N" : "S"}, ${Math.abs(fb.longitude).toFixed(1)}°${fb.longitude >= 0 ? "E" : "W"}${fb.altitudeKm !== null ? ` · ${fb.altitudeKm.toFixed(0)}km` : ""}`,
+            azimuthDeg: fb.azDeg,
+            altitudeDeg: fb.altDeg,
+            colorHex: "#fcd34d",
+            isAboveHorizon: fb.isLineOfSight,
+          });
+        }
       }
     }
 
@@ -1924,6 +1975,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
     topoFireballs,
     searchQuery,
     searchCategory,
+    isMobileGated,
   ]);
 
   const handleSelectSearchItem = useCallback(
@@ -3853,14 +3905,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         else if (key === "ground") setShowGround((p) => !p);
         else if (key === "bodies") setShowBodies((p) => !p);
         else if (key === "nebulae") setShowNebulae((p) => !p);
-        else if (key === "comets") setShowComets((p) => !p);
-        else if (key === "meteors") setShowMeteors((p) => !p);
-        else if (key === "satellites") setShowSatellites((p) => !p);
+        else if (key === "comets") {
+          if (isMobileGatedRef.current) requireProRef.current("comets_fireballs");
+          else setShowComets((p) => !p);
+        } else if (key === "meteors") {
+          if (isMobileGatedRef.current) requireProRef.current("comets_fireballs");
+          else setShowMeteors((p) => !p);
+        } else if (key === "satellites") setShowSatellites((p) => !p);
         else if (key === "azgrid") setShowAzimuthGrid((p) => !p);
         else if (key === "eqgrid") setShowEquatorialGrid((p) => !p);
-        else if (key === "nightvision") setNightVision((p) => !p);
+        else if (key === "nightvision") {
+          if (isMobileGatedRef.current) requireProRef.current("night_vision_red");
+          else setNightVision((p) => !p);
+        }
       },
-      onStepHours: (deltaHours) => setTimeOffsetMinutes((p) => p + Math.round(deltaHours * 60)),
+      onStepHours: (deltaHours) =>
+        setTimeOffsetMinutes((p) => {
+          const next = p + Math.round(deltaHours * 60);
+          if (isMobileGatedRef.current && Math.abs(next) > FREE_TIME_WINDOW_MINUTES) {
+            return Math.sign(next) * FREE_TIME_WINDOW_MINUTES;
+          }
+          return next;
+        }),
       onCycleWarp: () =>
         setWarpSpeed((p) => (p === 0 ? 1 : p === 1 ? 6 : p === 6 ? 36 : 0)),
       onJumpTonight: () => vrActionRef.current.jumpTonight(),
@@ -5065,19 +5131,28 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
   const handleJumpTonight = useCallback(() => {
     const tonight = getObserverLocalHourDate(observationDate, location, 21);
+    if (isMobileGated && !isDateWithinFreeWindow(tonight)) {
+      requirePro("time_machine");
+      return;
+    }
     setTimeOffsetMinutes(Math.round((tonight.getTime() - Date.now()) / 60000));
     setWarpSpeed(0);
-  }, [observationDate, location]);
+  }, [observationDate, location, isMobileGated, requirePro]);
 
   const handleJumpToRise = useCallback(
     (hoursFromNow: number) => {
-      setTimeOffsetMinutes((prev) => prev + Math.round(hoursFromNow * 60));
+      const targetOffset = timeOffsetMinutes + Math.round(hoursFromNow * 60);
+      if (isMobileGated && Math.abs(targetOffset) > FREE_TIME_WINDOW_MINUTES) {
+        requirePro("time_machine");
+        return;
+      }
+      setTimeOffsetMinutes(targetOffset);
       setWarpSpeed(0);
       if (liveSelectedTarget) {
         setTimeout(() => flyCameraTo(liveSelectedTarget.azimuthDeg, 12), 120);
       }
     },
-    [flyCameraTo, liveSelectedTarget],
+    [flyCameraTo, liveSelectedTarget, timeOffsetMinutes, isMobileGated, requirePro],
   );
 
   const isLive = timeOffsetMinutes === 0 && warpSpeed === 0;
@@ -5553,7 +5628,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
   return (
     <div
       className={`${mobileStyles.viewport} relative h-[100dvh] w-screen overflow-hidden bg-[#01030a] font-sans text-slate-100 select-none ${
-        nightVision ? "sepia saturate-[400%] hue-rotate-[-50deg] brightness-[0.82]" : ""
+        effectiveNightVision ? "sepia saturate-[400%] hue-rotate-[-50deg] brightness-[0.82]" : ""
       }`}
     >
       {/* ── Full-Viewport 3D WebGL Celestial Dome ─────────────────────────── */}
@@ -6393,11 +6468,47 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                     { label: "Azimuth", active: showAzimuthGrid, toggle: () => setShowAzimuthGrid((p) => !p), icon: <SkyRasterIcon name="azimuth" />, accent: "gold" as const },
                     { label: "Equator", active: showEquatorialGrid, toggle: () => setShowEquatorialGrid((p) => !p), icon: <SkyRasterIcon name="equator" />, accent: "gold" as const },
                     { label: "Planets", active: showBodies, toggle: () => setShowBodies((p) => !p), icon: <SkyRasterIcon name="planets" />, accent: "gold" as const },
-                    { label: `Comets${topoComets.length > 0 ? ` (${topoComets.length})` : ""}`, active: showComets, toggle: () => setShowComets((p) => !p), icon: <SkyRasterIcon name="comet" />, accent: "gold" as const },
-                    { label: `Meteors${topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`, active: showMeteors, toggle: () => setShowMeteors((p) => !p), icon: <SkyRasterIcon name="meteor" />, accent: "gold" as const },
+                    {
+                      label: `Comets${!isMobileGated && topoComets.length > 0 ? ` (${topoComets.length})` : ""}`,
+                      active: effectiveShowComets,
+                      toggle: () => {
+                        if (isMobileGated) {
+                          requirePro("comets_fireballs");
+                          return;
+                        }
+                        setShowComets((p) => !p);
+                      },
+                      icon: <SkyRasterIcon name="comet" />,
+                      accent: "gold" as const,
+                    },
+                    {
+                      label: `Meteors${!isMobileGated && topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`,
+                      active: effectiveShowMeteors,
+                      toggle: () => {
+                        if (isMobileGated) {
+                          requirePro("comets_fireballs");
+                          return;
+                        }
+                        setShowMeteors((p) => !p);
+                      },
+                      icon: <SkyRasterIcon name="meteor" />,
+                      accent: "gold" as const,
+                    },
                     { label: "Deep Sky", active: showNebulae, toggle: () => setShowNebulae((p) => !p), icon: <SkyRasterIcon name="deep-sky" />, accent: "gold" as const },
                     { label: `Sats (${topoSats.satellites.length})`, active: showSatellites, toggle: () => setShowSatellites((p) => !p), icon: <SkyRasterIcon name="satellite" />, accent: "emerald" as const },
-                    { label: "Night Red", active: nightVision, toggle: () => setNightVision((p) => !p), icon: <SkyRasterIcon name="night" />, accent: "rose" as const },
+                    {
+                      label: isMobileGated ? "Night Red · PRO" : "Night Red",
+                      active: effectiveNightVision,
+                      toggle: () => {
+                        if (isMobileGated) {
+                          requirePro("night_vision_red");
+                          return;
+                        }
+                        setNightVision((p) => !p);
+                      },
+                      icon: <SkyRasterIcon name="night" />,
+                      accent: "rose" as const,
+                    },
                   ].map((item) => (
                     <button
                       key={item.label}
@@ -6426,9 +6537,11 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                 {/* Telescope Eyepiece / Optical FOV Simulator Strip */}
                 <div className="mt-2.5 border-t border-white/[0.08] pt-2.5">
                   <div className="mb-1.5 flex items-center justify-between font-mono text-[9.5px] text-slate-400">
-                    <span className="tracking-[0.16em] uppercase">Eyepiece FOV Reticle</span>
+                    <span className="tracking-[0.16em] uppercase">
+                      Eyepiece FOV Reticle{isMobileGated ? " · PRO" : ""}
+                    </span>
                     <span className="text-[#f3dfb8]/85">
-                      {EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === eyepieceId)?.specLabel ?? ""}
+                      {EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === effectiveEyepieceId)?.specLabel ?? ""}
                     </span>
                   </div>
                   <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 font-mono text-[10px]">
@@ -6438,14 +6551,18 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                         type="button"
                         onClick={() => {
                           void triggerLightHaptic();
+                          if (isMobileGated && preset.id !== "none") {
+                            requirePro("eyepiece_fov");
+                            return;
+                          }
                           setEyepieceId(preset.id);
                           if (preset.id !== "none") {
                             camFovRef.current = preset.recommendedCameraFovDeg;
                           }
                         }}
-                        aria-pressed={eyepieceId === preset.id}
+                        aria-pressed={effectiveEyepieceId === preset.id}
                         className={`min-h-11 shrink-0 cursor-pointer border px-3 py-1 font-medium transition-colors active:scale-95 ${
-                          eyepieceId === preset.id
+                          effectiveEyepieceId === preset.id
                             ? "border-[#e8c682]/55 bg-[#e8c682]/18 text-[#f6e4bc]"
                             : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09]"
                         }`}
@@ -6497,7 +6614,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                 <div className="grid grid-cols-5 gap-1 font-mono text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setTimeOffsetMinutes((p) => p - 60)}
+                    onClick={() => stepOffsetMinutes(-60)}
                     className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-white/[0.1] bg-white/[0.04] py-2.5 text-slate-200 transition-colors hover:bg-white/[0.09] active:scale-95"
                   >
                     <SkyRasterIcon name="rewind" />
@@ -6521,7 +6638,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTimeOffsetMinutes((p) => p + 60)}
+                    onClick={() => stepOffsetMinutes(60)}
                     className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-white/[0.1] bg-white/[0.04] py-2.5 text-slate-200 transition-colors hover:bg-white/[0.09] active:scale-95"
                   >
                     <SkyRasterIcon name="forward" />
@@ -6704,17 +6821,29 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             title="Sun, Moon & Planets"
           />
           <DockToggle
-            active={showComets}
-            onClick={() => setShowComets((p) => !p)}
+            active={effectiveShowComets}
+            onClick={() => {
+              if (isMobileGated) {
+                requirePro("comets_fireballs");
+                return;
+              }
+              setShowComets((p) => !p);
+            }}
             icon={<CometOrbitIcon className="h-4.5 w-4.5" />}
-            label={`Comets${topoComets.length > 0 ? ` (${topoComets.length})` : ""}`}
+            label={`Comets${!isMobileGated && topoComets.length > 0 ? ` (${topoComets.length})` : ""}`}
             title="Active NASA/JPL Comets & Anti-Solar Tails"
           />
           <DockToggle
-            active={showMeteors}
-            onClick={() => setShowMeteors((p) => !p)}
+            active={effectiveShowMeteors}
+            onClick={() => {
+              if (isMobileGated) {
+                requirePro("comets_fireballs");
+                return;
+              }
+              setShowMeteors((p) => !p);
+            }}
             icon={<MeteorShowerIcon className="h-4.5 w-4.5" />}
-            label={`Meteors${topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`}
+            label={`Meteors${!isMobileGated && topoMeteors.length > 0 ? ` (${topoMeteors.length})` : ""}`}
             title="Predicted Meteor Shower Radiants (IAU MDC / IMO) & NASA CNEOS Fireballs"
           />
           <DockToggle
@@ -6733,8 +6862,14 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             accent="emerald"
           />
           <DockToggle
-            active={nightVision}
-            onClick={() => setNightVision((p) => !p)}
+            active={effectiveNightVision}
+            onClick={() => {
+              if (isMobileGated) {
+                requirePro("night_vision_red");
+                return;
+              }
+              setNightVision((p) => !p);
+            }}
             icon={<NightVisionApertureIcon className="h-4 w-4" />}
             label="Red"
             title="Astronomer Night Vision Mode"
@@ -6768,8 +6903,12 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             </>
           )}
           <DockToggle
-            active={eyepieceId !== "none"}
+            active={effectiveEyepieceId !== "none"}
             onClick={() => {
+              if (isMobileGated) {
+                requirePro("eyepiece_fov");
+                return;
+              }
               const idx = EYEPIECE_OPTICAL_PRESETS.findIndex((p) => p.id === eyepieceId);
               const next = EYEPIECE_OPTICAL_PRESETS[(idx + 1) % EYEPIECE_OPTICAL_PRESETS.length];
               setEyepieceId(next.id);
@@ -6777,9 +6916,9 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
             }}
             icon={<SkyLayersOpticsIcon className="h-4 w-4" />}
             label={
-              eyepieceId === "none"
+              effectiveEyepieceId === "none"
                 ? "Eyepiece"
-                : EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === eyepieceId)?.shortLabel ?? "FOV"
+                : EYEPIECE_OPTICAL_PRESETS.find((p) => p.id === effectiveEyepieceId)?.shortLabel ?? "FOV"
             }
             title="Cycle Telescope Eyepiece / Optical FOV Reticle"
           />
@@ -6789,7 +6928,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
           {/* Compact Chronometer Controls */}
           <button
             type="button"
-            onClick={() => setTimeOffsetMinutes((p) => p - 60)}
+            onClick={() => stepOffsetMinutes(-60)}
             title="Rewind 1 Hour"
             className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
           >
@@ -6826,7 +6965,7 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
 
           <button
             type="button"
-            onClick={() => setTimeOffsetMinutes((p) => p + 60)}
+            onClick={() => stepOffsetMinutes(60)}
             title="Advance 1 Hour"
             className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
           >
@@ -6980,6 +7119,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         }}
         onJumpToRise={handleJumpToRise}
         onJumpToDate={(targetDate) => {
+          if (isMobileGated && !isDateWithinFreeWindow(targetDate)) {
+            requirePro("time_machine");
+            return;
+          }
           setTimeOffsetMinutes(Math.round((targetDate.getTime() - Date.now()) / 60000));
           setWarpSpeed(0);
           if (cometCatalogYearRef.current !== targetDate.getUTCFullYear()) {
@@ -7017,6 +7160,10 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         location={location}
         observationDate={observationDate}
         onJumpToDate={(targetDate) => {
+          if (isMobileGated && !isDateWithinFreeWindow(targetDate)) {
+            requirePro("time_machine");
+            return;
+          }
           setTimeOffsetMinutes(Math.round((targetDate.getTime() - Date.now()) / 60000));
           setWarpSpeed(0);
         }}
@@ -7024,8 +7171,8 @@ export default function ThreeGroundSkyView({ location, onSelectLocation, enableG
         onCenterMoon={() => {
           locateMoonAtDate(observationDate, location);
         }}
-        activeMeteors={topoMeteors}
-        recentFireballs={topoFireballs}
+        activeMeteors={isMobileGated ? [] : topoMeteors}
+        recentFireballs={isMobileGated ? [] : topoFireballs}
         onSelectMeteor={(m: TopocentricMeteorShower) => {
           setShowMeteors(true);
           if (m.altDeg < 0) setShowGround(false);

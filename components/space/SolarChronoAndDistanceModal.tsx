@@ -20,6 +20,8 @@ import {
 } from "@/lib/astronomy/solarSystemPhysics";
 import type { CometOrbitalElements } from "@/lib/astronomy/topocentricComets";
 import { PLANET_DATA } from "@/lib/astronomy/planetData";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import { isDateWithinFreeWindow } from "@/lib/subscription/proEntitlement";
 
 interface Props {
   isOpen: boolean;
@@ -54,6 +56,7 @@ export default function SolarChronoAndDistanceModal({
   onApplyEpoch,
   onSyncNow,
 }: Props) {
+  const { isMobileGated, requirePro } = useProEntitlement();
   const [tab, setTab] = useState<"chrono" | "distance">(initialTab);
   const [year, setYear] = useState<number>(() => simDate.getUTCFullYear());
   const [month, setMonth] = useState<number>(() => simDate.getUTCMonth() + 1);
@@ -99,6 +102,10 @@ export default function SolarChronoAndDistanceModal({
   };
 
   const applyTargetDate = async (d: Date) => {
+    if (isMobileGated && !isDateWithinFreeWindow(d)) {
+      requirePro("time_machine");
+      return;
+    }
     setApplying(true);
     try {
       await onApplyEpoch(d);
@@ -262,7 +269,13 @@ export default function SolarChronoAndDistanceModal({
                   <button
                     key={n.label}
                     type="button"
-                    onClick={() => nudgeDraftDays(n.d)}
+                    onClick={() => {
+                      if (isMobileGated) {
+                        requirePro("time_machine");
+                        return;
+                      }
+                      nudgeDraftDays(n.d);
+                    }}
                     className={`h-8 cursor-pointer border border-white/12 bg-white/[0.04] text-slate-200 active:scale-95 ${
                       prestigeMobile
                         ? "rounded-lg hover:border-[#e8c682]/40 hover:bg-[#e8c682]/14"

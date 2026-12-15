@@ -4,6 +4,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 import VisitorTelemetryTracker from "@/components/telemetry/VisitorTelemetryTracker";
 import MobileShellGate from "@/components/mobile/MobileShellGate";
+import { ProEntitlementProvider } from "@/components/subscription/ProEntitlementProvider";
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
@@ -65,8 +66,10 @@ export default function RootLayout({
         className={`min-h-screen ${isMobileBuild ? "bg-[#000104]" : "bg-[#020617]"} text-slate-100 selection:bg-cyan-500/30 selection:text-cyan-200`}
       >
         <VisitorTelemetryTracker />
-        <MobileShellGate />
-        {children}
+        <ProEntitlementProvider>
+          <MobileShellGate />
+          {children}
+        </ProEntitlementProvider>
       </body>
     </html>
   );

@@ -160,6 +160,8 @@ export interface TopocentricSatelliteOptions {
   maxTrails?: number;
   /** Include flagship stations/telescopes (ISS, Tiangong, Hubble) in rendered list even below horizon. */
   includeFlagshipsBelowHorizon?: boolean;
+  /** Restrict returned `satellites` strictly to the 6 flagship spacecraft (used by Gratis mobile tier). */
+  flagshipsOnly?: boolean;
 }
 
 /**
@@ -183,6 +185,7 @@ export function computeTopocentricSatellites(
   const maxAboveHorizon = options.maxAboveHorizon ?? 120;
   const maxTrails = options.maxTrails ?? 4;
   const includeFlagshipsBelowHorizon = options.includeFlagshipsBelowHorizon ?? true;
+  const flagshipsOnly = options.flagshipsOnly ?? false;
 
   const catalog = getPreparedSatellites();
   const gmst = satellite.gstime(date);
@@ -219,6 +222,7 @@ export function computeTopocentricSatellites(
     );
 
     if (altDeg < -1.0 && !isFlagship && !isSelected) continue;
+    if (flagshipsOnly && !isFlagship) continue;
 
     const rKm = Math.sqrt(posEci.x * posEci.x + posEci.y * posEci.y + posEci.z * posEci.z);
     const speedKmS = Math.sqrt(velEci.x * velEci.x + velEci.y * velEci.y + velEci.z * velEci.z);

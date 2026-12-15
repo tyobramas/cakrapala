@@ -11,7 +11,8 @@ import {
 } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Crown } from "lucide-react";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
 import MenuEarth from "./MenuEarth";
 import MobileSettingsModal from "./MobileSettingsModal";
 import SkyLocationModal from "@/components/sky/SkyLocationModal";
@@ -171,6 +172,7 @@ function shouldStartOnLanding(): boolean {
 }
 
 export default function MobileHomeDashboard() {
+  const { isEnforced, isPro, isMobileGated, openPaywall } = useProEntitlement();
   const hydrated = useSyncExternalStore(
     subscribeToHydration,
     clientSnapshot,
@@ -212,6 +214,15 @@ export default function MobileHomeDashboard() {
       setAssetPhase("ready");
       setAssetProgress(null);
       setAssetMissingCount(0);
+      return;
+    }
+
+    if (isMobileGated) {
+      const check = await checkCelestialAssets();
+      setInitialAssetCheckDone(true);
+      setAssetPhase("ready");
+      setAssetProgress(null);
+      setAssetMissingCount(check.missingFiles);
       return;
     }
 
@@ -290,7 +301,7 @@ export default function MobileHomeDashboard() {
       setAssetMissingCount(verified.missingFiles || check.missingFiles);
       setAssetPhase("error");
     }
-  }, []);
+  }, [isMobileGated]);
 
   useEffect(() => {
     if (!hydrated || !isCapacitorNative()) return;
@@ -855,7 +866,7 @@ export default function MobileHomeDashboard() {
           </span>
         </div>
 
-        {/* Real Functional Actions Only: Location Picker + Settings */}
+        {/* Real Functional Actions Only: Pro Badge + Location Picker + Settings */}
         <div
           style={{ transitionDelay: inMenu ? "160ms" : "0ms" }}
           className={`flex shrink-0 items-center gap-2 transition-all duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
@@ -864,6 +875,25 @@ export default function MobileHomeDashboard() {
               : "pointer-events-none -translate-y-2 opacity-0"
           }`}
         >
+          {isEnforced && (
+            <button
+              type="button"
+              onClick={() => {
+                void triggerLightHaptic();
+                openPaywall();
+              }}
+              aria-label={isPro ? "Bumantara Pro Active" : "Upgrade to Bumantara Pro"}
+              title={isPro ? "Bumantara Pro Active" : "Upgrade to Bumantara Pro"}
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[9.5px] font-bold tracking-[0.12em] uppercase backdrop-blur-md transition-all duration-200 active:scale-95 sm:h-9 sm:px-3 ${
+                isPro
+                  ? "border-[#e8c682]/45 bg-[#e8c682]/14 text-[#f5dfb3]"
+                  : "border-[#e8c682]/70 bg-gradient-to-r from-[#d7b068]/90 to-[#f0d49b]/90 text-slate-950 shadow-[0_0_16px_rgba(232,198,130,0.35)]"
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5" />
+              <span>{isPro ? "PRO AKTIF" : "PRO"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -981,7 +1011,7 @@ export default function MobileHomeDashboard() {
                 <span className="truncate">{locationDisplay}</span>
               </button>
 
-              {isNative && (effectiveAssetPhase === "downloading" || assetMissingCount > 0) && (
+              {isNative && isPro && (effectiveAssetPhase === "downloading" || assetMissingCount > 0) && (
                 <>
                   <span className="h-3 w-px bg-white/15" />
                   <button

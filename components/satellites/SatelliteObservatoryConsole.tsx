@@ -35,6 +35,7 @@ import {
 } from "@/lib/satellites/sgp4Precision";
 import ObservatoryLoader from "@/components/ui/ObservatoryLoader";
 import SatelliteGroundTrack2D from "./SatelliteGroundTrack2D";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
 import {
   ArrowLeft,
   Globe2,
@@ -107,6 +108,7 @@ function formatPassDateShort(ms: number): string {
 }
 
 export default function SatelliteObservatoryConsole() {
+  const { isMobileGated, requirePro } = useProEntitlement();
   const [selectedId, setSelectedId] = useState<string>("iss");
   const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
   const [rightTab, setRightTab] = useState<RightTab>("live");
@@ -414,11 +416,22 @@ export default function SatelliteObservatoryConsole() {
               </span>
               <Link
                 href="/satellites/catalog"
+                onClick={(e) => {
+                  if (isMobileGated) {
+                    e.preventDefault();
+                    requirePro("satellites_1000");
+                  }
+                }}
                 className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 font-medium tracking-wider text-slate-400 uppercase transition-colors hover:bg-white/[0.06] hover:text-white"
               >
                 <Layers className="h-3 w-3" />
                 <span className="hidden sm:inline">Catalog 1,000+</span>
                 <span className="sm:hidden">1k+</span>
+                {isMobileGated && (
+                  <span className="rounded bg-[#e8c682]/20 px-1 py-0.5 text-[8px] font-bold text-[#f5dfb3]">
+                    PRO
+                  </span>
+                )}
               </Link>
             </div>
 

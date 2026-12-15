@@ -51,7 +51,7 @@ function classifyRemoteAsset(relPath) {
     relPath === "textures/planets/earth_day_8k.webp" ||
     relPath === "textures/planets/earth_night_8k.webp"
   ) {
-    return "8K Ultra-HD Sky & Earth";
+    return "HD Sky & Earth";
   }
   if (relPath === "textures/milkyway.jpg") return "Deep-Space Starbox";
   if (relPath.startsWith("textures/constellations/")) return "Constellation Atlas (88)";
@@ -74,7 +74,7 @@ function classifyRemoteAsset(relPath) {
       relPath === "textures/planets/hd/mercury.webp" ||
       relPath === "textures/planets/hd/moon.webp"
     ) {
-      return "8K Mars, Mercury & Moon";
+      return "HD Mars, Mercury & Moon";
     }
     return "Planetary HD Surfaces";
   }

@@ -15,6 +15,9 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
+import { Crown, KeyRound, RotateCcw } from "lucide-react";
+import { useProEntitlement } from "@/components/subscription/ProEntitlementProvider";
+import { TESTER_REDEEM_ENABLED } from "@/lib/subscription/proEntitlement";
 import {
   AvionicsSlidersIcon,
   ChronoPlayIcon,
@@ -80,7 +83,7 @@ const DATA_SOURCES = [
   },
   {
     name: "ESO (European Southern Observatory)",
-    role: "8K Milky Way Galactic Panorama",
+    role: "HD Milky Way Galactic Panorama",
     desc: "All-sky optical survey panorama of the Milky Way galactic plane and dust lanes rendered across the Sky Map celestial dome (CC BY 4.0).",
     accent: "text-[#f3dfb8]",
   },
@@ -160,6 +163,18 @@ export default function MobileSettingsModal({
   onReplayTitleScreen,
   onAssetsChanged,
 }: Props) {
+  const {
+    isEnforced,
+    isPro,
+    isMobileGated,
+    entitlementSource,
+    activePlan,
+    openPaywall,
+    requirePro,
+    restorePurchases,
+    redeemTesterCode,
+    deactivateTesterMode,
+  } = useProEntitlement();
   const [activeTab, setActiveTab] = useState<SettingsTab>("audio");
   const [settings, setSettings] = useState<BumantaraSettings>(() => getBumantaraSettings());
   const [assetStatus, setAssetStatus] = useState<AssetCheckResult | null>(null);
@@ -169,9 +184,20 @@ export default function MobileSettingsModal({
   const [isDownloadingAssets, setIsDownloadingAssets] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<AssetDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
+  const [versionTapCount, setVersionTapCount] = useState(0);
+  const [testerPanelOpen, setTesterPanelOpen] = useState(false);
+  const [testerCodeInput, setTesterCodeInput] = useState("");
+  const [testerFeedback, setTesterFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
 
   const handleInlineDownload = async () => {
     if (isDownloadingAssets) return;
+    if (isMobileGated) {
+      requirePro("hd_offline_pack");
+      return;
+    }
     setConfirmResetApp(false);
     setIsDownloadingAssets(true);
     setDownloadError(null);
@@ -230,6 +256,8 @@ export default function MobileSettingsModal({
     void checkCelestialAssets().then((res) => {
       if (active) {
         setConfirmResetApp(false);
+        setRestoreMsg(null);
+        setTesterFeedback(null);
         setAssetStatus(res);
       }
     });
@@ -347,6 +375,76 @@ export default function MobileSettingsModal({
                     <span>Test Chime</span>
                   </button>
                 </div>
+
+                {/* 0. Bumantara Subscription Status Card */}
+                {isEnforced && (
+                  <div className="space-y-2 rounded-2xl border border-[#e8c682]/30 bg-gradient-to-r from-[#e8c682]/[0.11] via-[#080f22] to-[#050915] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#e8c682]/40 bg-[#e8c682]/15 text-[#f7e3b7]">
+                          <Crown className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-white">
+                              Status Paket Bumantara
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                                isPro
+                                  ? "bg-emerald-400/20 text-emerald-300"
+                                  : "bg-sky-400/20 text-sky-200"
+                              }`}
+                            >
+                              {entitlementSource === "tester_redeem"
+                                ? "TESTER PRO AKTIF"
+                                : isPro
+                                  ? activePlan === "monthly"
+                                    ? "PRO · 1 BULAN"
+                                    : "PRO AKTIF"
+                                  : "GRATIS"}
+                            </span>
+                          </div>
+                          <span className="block font-mono text-[10px] text-slate-400">
+                            {isPro
+                              ? "Time Machine, Global Teleport, 1.000+ Satelit, Night Red & FOV Reticle terbuka."
+                              : "Geser waktu ±4 jam, GPS lokal & 6 satelit utama aktif."}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!isPro && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              openPaywall();
+                            }}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#f5dfb3]/70 bg-gradient-to-r from-[#d7b068] to-[#f0d49b] px-3 font-mono text-[10px] font-bold text-slate-950 uppercase active:scale-95"
+                          >
+                            <Crown className="h-3.5 w-3.5" />
+                            <span>Upgrade Pro</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await restorePurchases();
+                            setRestoreMsg(res.message);
+                          }}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 font-mono text-[10px] text-slate-200 hover:bg-white/12 active:scale-95"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Restore</span>
+                        </button>
+                      </div>
+                    </div>
+                    {restoreMsg && (
+                      <p className="font-mono text-[10px] text-amber-200">{restoreMsg}</p>
+                    )}
+                  </div>
+                )}
 
                 {/* 1. Background Music (BGM) Card */}
                 <div className="rounded-2xl border border-[#e8c682]/18 bg-white/[0.03] p-3.5 space-y-2.5">
@@ -517,6 +615,11 @@ export default function MobileSettingsModal({
                               <span className="text-xs font-semibold text-white">
                                 HD Celestial Data Packs
                               </span>
+                              {isMobileGated && (
+                                <span className="rounded-full border border-[#e8c682]/45 bg-[#e8c682]/16 px-2 py-0.5 font-mono text-[8.5px] font-bold text-[#f6e4bc] uppercase">
+                                  PRO
+                                </span>
+                              )}
                               <span
                                 className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold ${
                                   assetStatus.isComplete
@@ -630,9 +733,9 @@ export default function MobileSettingsModal({
                       </div>
 
                       <p className="text-[10.5px] leading-relaxed text-slate-400">
-                        Includes <strong className="text-slate-200">8K Milky Way &amp; Earth</strong>,{" "}
-                        <strong className="text-slate-200">8K Mars, Mercury &amp; Moon</strong>,{" "}
-                        <strong className="text-slate-200">4K Sun &amp; Planets</strong>, and{" "}
+                        Includes <strong className="text-slate-200">HD Milky Way &amp; Earth</strong>,{" "}
+                        <strong className="text-slate-200">HD Mars, Mercury &amp; Moon</strong>,{" "}
+                        <strong className="text-slate-200">HD Sun &amp; Planets</strong>, and{" "}
                         <strong className="text-slate-200">88 Constellation Artworks &amp; Moons</strong>.
                         {confirmResetApp && (
                           <span className="mt-1 block text-rose-200">
@@ -812,10 +915,29 @@ export default function MobileSettingsModal({
                       <span className="text-slate-400">Application</span>
                       <span className="text-white font-semibold">Bumantara</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Version</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!TESTER_REDEEM_ENABLED) return;
+                        void triggerLightHaptic();
+                        const next = versionTapCount + 1;
+                        setVersionTapCount(next);
+                        if (next >= 7) {
+                          setTesterPanelOpen(true);
+                        }
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between text-left"
+                    >
+                      <span className="text-slate-400">
+                        Version
+                        {TESTER_REDEEM_ENABLED && versionTapCount >= 4 && versionTapCount < 7 && (
+                          <span className="ml-1.5 text-[9px] text-slate-500">
+                            ({7 - versionTapCount}× lagi)
+                          </span>
+                        )}
+                      </span>
                       <span className="text-[#f3dfb8]">{BUMANTARA_VERSION_FULL}</span>
-                    </div>
+                    </button>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Developer</span>
                       <span className="text-white">Bramastyo Kusumo</span>
@@ -826,6 +948,71 @@ export default function MobileSettingsModal({
                     </div>
                   </div>
                 </div>
+
+                {/* Hidden Tester Pro Redeem Panel (revealed by 7 taps on Version when TESTER_REDEEM_ENABLED=true) */}
+                {TESTER_REDEEM_ENABLED && (testerPanelOpen || entitlementSource === "tester_redeem") && (
+                  <div className="space-y-2.5 rounded-2xl border border-[#e8c682]/35 bg-[#e8c682]/[0.07] p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-mono text-[10px] font-semibold text-[#f5dfb3] uppercase">
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>Tester Pro Redeem Mode</span>
+                      </div>
+                      {entitlementSource === "tester_redeem" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void triggerLightHaptic();
+                            deactivateTesterMode();
+                            setTesterFeedback({
+                              ok: false,
+                              text: "Tester Pro dinonaktifkan · kembali ke mode Gratis.",
+                            });
+                          }}
+                          className="cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 font-mono text-[9.5px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                        >
+                          Kembali ke Mode Gratis
+                        </button>
+                      )}
+                    </div>
+
+                    {entitlementSource !== "tester_redeem" && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void triggerLightHaptic();
+                          const res = redeemTesterCode(testerCodeInput);
+                          setTesterFeedback({ ok: res.ok, text: res.message });
+                          if (res.ok) setTesterCodeInput("");
+                        }}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={testerCodeInput}
+                          onChange={(e) => setTesterCodeInput(e.target.value)}
+                          placeholder="Masukkan kode redeem tester..."
+                          className="h-8 flex-1 rounded-xl border border-white/15 bg-black/45 px-3 font-mono text-[11px] text-white uppercase placeholder:normal-case placeholder:text-slate-500 focus:border-[#e8c682] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="h-8 cursor-pointer rounded-xl border border-[#e8c682]/60 bg-[#e8c682] px-3.5 font-mono text-[10px] font-bold text-slate-950 uppercase active:scale-95"
+                        >
+                          Unlock Pro
+                        </button>
+                      </form>
+                    )}
+
+                    {testerFeedback && (
+                      <p
+                        className={`font-mono text-[10px] ${
+                          testerFeedback.ok ? "text-emerald-300" : "text-amber-200"
+                        }`}
+                      >
+                        {testerFeedback.text}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
